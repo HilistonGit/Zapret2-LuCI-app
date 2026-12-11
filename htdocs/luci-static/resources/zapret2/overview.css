@@ -266,9 +266,13 @@
     color: #c1d9e8; font-size: .79rem; padding: 0; background: none; }
 .z2-dashboard .z2-graph-select code[hidden] { display: none; }
 .z2-graph-grip { display: grid; place-items: center; flex: 0 0 1.65rem; color: var(--z2-node); font-size: 1.2rem;
-    border-right: 1px solid #4d668060; cursor: grab; user-select: none; }
+    border-right: 1px solid #4d668060; cursor: grab; user-select: none; touch-action: none; }
 .z2-graph-grip:hover { background: #81d8dc22; }
 .z2-graph-grip:active { cursor: grabbing; }
+.z2-graph-node[data-dragging] .z2-graph-card { opacity: .43; }
+.z2-graph-ghost { position: fixed; z-index: 9999; inset: 0 auto auto 0; max-width: min(18rem, 55vw);
+    pointer-events: none; padding: .48rem .7rem; border: 1px solid #8ad7df; border-radius: .45rem;
+    color: #e5f7fc; background: #19374b; box-shadow: 0 7px 17px #091624a0; overflow-wrap: anywhere; }
 .z2-graph-port { position: absolute; z-index: 1; left: 50%; width: 8px; height: 8px; box-sizing: border-box;
     transform: translateX(-50%); border: 1px solid var(--z2-node); border-radius: 50%; background: #0c1926; pointer-events: none; }
 .z2-graph-in { top: -4px; }
@@ -288,7 +292,8 @@
 .z2-graph-empty { color: var(--z2-muted); padding: .65rem; }
 .z2-graph-tools { display: grid; gap: .55rem; min-width: 0; padding: .6rem; border-top: 1px solid #335268; background: #101f2e; }
 .z2-graph-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .45rem; }
-.z2-dashboard .z2-graph-add select { box-sizing: border-box; min-width: 0; width: 100%; }
+.z2-dashboard .z2-graph-add select { box-sizing: border-box; min-width: 0; width: 100%;
+    min-height: 2.45rem; height: auto; line-height: 1.25; }
 .z2-graph-inspector { display: grid; min-width: 0; gap: .45rem; }
 .z2-graph-inspector .z2-builder-row { grid-template-columns: minmax(0, 1fr); }
 .z2-graph-profile-actions .z2-button:last-child { color: #ffc0bd; }

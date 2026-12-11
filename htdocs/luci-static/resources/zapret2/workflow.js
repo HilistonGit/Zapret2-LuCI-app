@@ -53,6 +53,7 @@ function cable(order, active) {
 return baseclass.extend({
     create(builder) {
         this.builder = builder;
+        this.dropZones = new WeakMap();
         this.root = E('div', { class: 'z2-flow' });
         this.reset();
         return this.root;
@@ -189,9 +190,9 @@ return baseclass.extend({
                 ]),
                 next ? E('span', { class: 'z2-graph-port z2-graph-out', 'aria-hidden': 'true' }) : ''
             ]);
-            if (canDrag) this.dropZone(node, lane, event => {
+            if (canDrag) this.dropZone(node, lane, y => {
                 const rect = node.getBoundingClientRect();
-                return item.index + Number(event.clientY > rect.top + rect.height / 2);
+                return item.index + Number(y > rect.top + rect.height / 2);
             });
             const gap = next ? E('div', { class: 'z2-graph-wire', 'aria-hidden': 'true' }, [cable(order, connected)]) : null;
             if (gap) this.dropZone(gap, lane, () => next.index);
@@ -205,46 +206,95 @@ return baseclass.extend({
 
     handle(lane, index, title) {
         const handle = E('span', {
-            class: 'z2-graph-grip', draggable: 'true', 'aria-hidden': 'true',
+            class: 'z2-graph-grip', 'aria-hidden': 'true',
             title: _('Перетащить: %s').format(title)
         }, ['⠿']);
-        handle.addEventListener('dragstart', event => {
-            this.drag = { lane, index };
-            this.root.dataset.dragLane = lane;
-            event.dataTransfer.effectAllowed = 'move';
-            event.dataTransfer.setData('text/plain', title);
-            event.dataTransfer.setDragImage(handle.closest('.z2-graph-card'), 18, 18);
+        handle.addEventListener('pointerdown', event => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            event.preventDefault();
+            this.clearDrag();
+            this.drag = { lane, index, id: event.pointerId, x: event.clientX, y: event.clientY, title };
+            handle.setPointerCapture(event.pointerId);
         });
-        handle.addEventListener('dragend', () => this.clearDrag());
+        handle.addEventListener('pointermove', event => {
+            const drag = this.drag;
+            if (drag?.id !== event.pointerId) return;
+            if (!drag.ghost && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return;
+            drag.x = event.clientX;
+            drag.y = event.clientY;
+            if (!drag.ghost) {
+                this.root.dataset.dragLane = lane;
+                const origin = handle.closest('.z2-graph-node');
+                origin.dataset.dragging = 'true';
+                drag.origin = origin;
+                drag.ghost = E('div', { class: 'z2-graph-ghost', 'aria-hidden': 'true' }, [title]);
+                document.body.append(drag.ghost);
+                this.dragFrame();
+            }
+            this.showDrop();
+        });
+        handle.addEventListener('pointerup', event => {
+            const drag = this.drag;
+            if (drag?.id !== event.pointerId) return;
+            const zone = drag.ghost ? this.zoneAt(event.clientX, event.clientY) : null;
+            const before = zone ? this.dropZones.get(zone)(event.clientY) : null;
+            this.clearDrag();
+            if (before !== null) this.reorder(lane, index, before);
+        });
+        for (const type of ['pointercancel', 'lostpointercapture']) {
+            handle.addEventListener(type, event => {
+                if (this.drag?.id === event.pointerId) this.clearDrag();
+            });
+        }
         return handle;
     },
 
     dropZone(zone, lane, slot) {
-        zone.addEventListener('dragover', event => {
-            if (this.drag?.lane !== lane) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = 'move';
-            if (this.hover && this.hover !== zone) delete this.hover.dataset.drop;
-            this.hover = zone;
-            zone.dataset.drop = zone.classList.contains('z2-graph-wire') ? 'link' :
-                slot(event) === Number(zone.dataset.index) ? 'before' : 'after';
-        });
-        zone.addEventListener('dragleave', event => {
-            if (event.relatedTarget instanceof Node && zone.contains(event.relatedTarget)) return;
-            delete zone.dataset.drop;
-            if (this.hover === zone) this.hover = null;
-        });
-        zone.addEventListener('drop', event => {
-            if (this.drag?.lane !== lane) return;
-            event.preventDefault();
-            const from = this.drag.index;
-            const before = slot(event);
-            this.clearDrag();
-            this.reorder(lane, from, before);
+        zone.dataset.dropLane = lane;
+        this.dropZones.set(zone, slot);
+    },
+
+    zoneAt(x, y) {
+        return document.elementFromPoint(x, y)?.closest('[data-drop-lane="' + this.drag.lane + '"]');
+    },
+
+    showDrop() {
+        const drag = this.drag;
+        drag.ghost.style.transform = 'translate(' + (drag.x + 12) + 'px,' + (drag.y + 12) + 'px)';
+        const zone = this.zoneAt(drag.x, drag.y);
+        if (this.hover && this.hover !== zone) delete this.hover.dataset.drop;
+        this.hover = zone;
+        if (!zone) return;
+        const index = zone.dataset.index;
+        zone.dataset.drop = index === undefined ? 'link' :
+            this.dropZones.get(zone)(drag.y) === Number(index) ? 'before' : 'after';
+    },
+
+    dragFrame() {
+        const drag = this.drag;
+        drag.frame = requestAnimationFrame(() => {
+            const chain = document.elementFromPoint(drag.x, drag.y)
+                ?.closest('[data-chain="' + drag.lane + '"]');
+            if (chain) {
+                const rect = chain.getBoundingClientRect();
+                const margin = 30;
+                const distance = Math.min(drag.y - rect.top, rect.bottom - drag.y);
+                if (distance < margin) {
+                    const direction = drag.y < (rect.top + rect.bottom) / 2 ? -1 : 1;
+                    chain.scrollTop += direction * Math.ceil((margin - distance) / 3);
+                    this.showDrop();
+                }
+            }
+            this.dragFrame();
         });
     },
 
     clearDrag() {
+        if (this.drag?.ghost) {
+            cancelAnimationFrame(this.drag.frame);
+            this.drag.ghost.remove();
+            delete this.drag.origin.dataset.dragging;
+        }
         if (this.hover) delete this.hover.dataset.drop;
         if (this.root) delete this.root.dataset.dragLane;
         this.hover = this.drag = null;
