@@ -179,6 +179,8 @@
 .z2-lua-catalog .z2-lua-arg { margin-top: .45rem; }
 /* Editing workspace */
 .z2-edit { padding: clamp(.85rem, 2.4vw, 1.45rem); }
+.z2-edit-toolbar > .z2-input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 2.45rem; height: auto; line-height: 1.25; }
+.z2-builder select.z2-input { min-height: 2.35rem; height: auto; line-height: 1.25; }
 .z2-edit-toolbar { padding: .65rem; border-radius: .65rem; border: 1px solid var(--z2-edge); background: #101f2e; }
 .z2-builder-toolbar { display: flex; padding: .27rem; gap: .22rem; width: fit-content; max-width: 100%; margin: .65rem 0 1rem;
     border: 1px solid var(--z2-edge); border-radius: .65rem; background: #101f2e; }
@@ -235,6 +237,7 @@
 .z2-script-editor > label { display: grid; gap: .25rem; }
 .z2-script-files { display: grid; gap: .3rem; min-width: 0; }
 .z2-script-editor { padding: .8rem; }
+.z2-script-editor .z2-editor-text { min-height: 12rem; height: clamp(12rem, 35vh, 23rem); }
 .z2-script-status { padding: .55rem; margin: 0; background: #122b3b; color: var(--z2-text); overflow-wrap: anywhere; white-space: pre-wrap; }
 .z2-script-status[data-kind="error"] { color: #ffc0bd; }
 .z2-script-order-card { padding: .8rem; }

@@ -377,7 +377,8 @@ script_request() {
             reply 1 'Синтаксис Lua корректен.'
         fi
     else
-        message=$(printf '%s\n' "$output" | tail -n 3 | sed "s@$work/source.lua@$name.lua@g")
+        message=$(printf '%s\n' "$output" | sed -n "s@^.*: $work/source.lua:@$name.lua:@p")
+        [ -n "$message" ] || message=$(printf '%s\n' "$output" | tail -n 3)
         reply 0 "${message:-Проверка синтаксиса Lua не прошла.}"
     fi
     rm -f "$work/source.lua"
@@ -481,7 +482,8 @@ worker() {
         fi
         options_valid "$revision/options.raw" && service_valid "$revision/service" ||
             fail 'Неверный формат параметров или использована опция, которой управляет OpenWrt.'
-        sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d; s/^[[:space:]]*//; s/[[:space:]]*$//'             "$revision/options.raw" > "$job/strategy.clean" || fail 'Не удалось подготовить параметры.'
+        sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d; s/^[[:space:]]*//; s/[[:space:]]*$//' \
+            "$revision/options.raw" > "$job/strategy.clean" || fail 'Не удалось подготовить параметры.'
         materialize_scripts "$revision/strategy.opt" "$job/strategy.clean" "$revision"
         chmod 644 "$revision/strategy.opt" || fail 'Не удалось открыть аргументы для службы.'
         validate_options "$revision/strategy.opt" || fail 'Проверка nfqws2 завершилась ошибкой.'
