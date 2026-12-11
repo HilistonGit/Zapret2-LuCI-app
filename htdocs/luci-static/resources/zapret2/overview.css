@@ -85,3 +85,14 @@
     .z2-rule { grid-template-columns: 2ch minmax(0,1fr); }
     .z2-rule .z2-tags { grid-column: 2; }
 }
+.z2-dashboard .z2-hero { position: relative; align-items: center; padding: 1.15rem 1.3rem; margin-bottom: 1rem;
+    border: 1px solid #2c515b; border-radius: .75rem; background: linear-gradient(110deg, #193942, #132738 72%); }
+.z2-hero-profile { max-width: 46ch; }
+.z2-dashboard .z2-section-head { display: block; min-height: 0; background: transparent; }
+.z2-dashboard .z2-section-head h2 { line-height: 1.25; }
+.z2-list-choice .z2-list-meta { font-size: .82rem; }
+@media (max-width: 420px) {
+    .z2-dashboard .z2-hero { padding: .85rem; gap: .55rem; }
+    .z2-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .z2-stats .z2-card:last-child { grid-column: 1 / -1; }
+}

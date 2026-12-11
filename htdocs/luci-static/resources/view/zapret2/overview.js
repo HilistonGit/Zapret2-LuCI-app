@@ -43,7 +43,7 @@ function releaseMessage(message) {
 }
 
 function heading(title, description) {
-    return E('header', { class: 'z2-section-head' }, [
+    return E('div', { class: 'z2-section-head' }, [
         E('h2', {}, [title]), E('p', {}, [description])
     ]);
 }
@@ -110,7 +110,7 @@ return view.extend({
                 E('article', { class: 'z2-card' }, [
                     heading(_('Управление службой'), _('Команды выполняются сразу.')),
                     E('div', { class: 'z2-actions' }, [
-                        button('start', 'primary'), button('restart'), button('stop', 'danger')
+                        button('start', 'primary'), button('restart', 'primary'), button('stop', 'danger')
                     ]),
                     E('div', { class: 'z2-separator' }),
                     E('div', { class: 'z2-actions' }, [button('enable'), button('disable')])
@@ -166,8 +166,8 @@ return view.extend({
         );
 
         const page = E('div', { class: 'z2-dashboard' }, [
-            E('link', { rel: 'stylesheet', href: L.resource('zapret2/overview.css') + '?v=2' }),
-            E('header', { class: 'z2-hero' }, [
+            E('link', { rel: 'stylesheet', href: L.resource('zapret2/overview.css') + '?v=3' }),
+            E('div', { class: 'z2-hero' }, [
                 E('div', {}, [E('h2', {}, ['Zapret2']), f('heroProfile', 'z2-hero-profile', 'p')]),
                 f('heroState', 'z2-pip', 'span')
             ]),
@@ -235,7 +235,7 @@ return view.extend({
         };
         for (const [name, button] of Object.entries(this.buttons)) {
             button.disabled = locked || !available[name];
-            button.hidden = name === 'enable' ? !!data?.enabled : name === 'disable' ? !data?.enabled : false;
+            button.hidden = name === 'enable' ? !!data?.enabled : name === 'disable' ? !data?.enabled : name === 'start' ? !!data?.running : name === 'restart' || name === 'stop' ? !data?.running : false;
         }
     },
 
@@ -341,8 +341,11 @@ return view.extend({
                     this.listSearch.value = '';
                     this.renderDetails();
                 }
-            }, [E('strong', {}, [list.name]), E('span', {}, [
-                list.compressed ? _('Архив') : list.entries ? _('%s записей').format(list.count) : _('Только сведения')
+            }, [E('strong', {}, [list.name]), E('span', { class: 'z2-list-meta' }, [
+                list.kind.startsWith('ipset') ? 'IP' : _('Домены'),
+                list.kind.endsWith('exclude') ? ' · ' + _('исключения') : '',
+                ' · ',
+                list.compressed ? _('архив') : list.entries ? _('записей: %s').format(list.count) : _('только сведения')
             ])])
         ) : [empty(_('В профиле нет внешних списков.'))]));
         this.renderSelectedList();
