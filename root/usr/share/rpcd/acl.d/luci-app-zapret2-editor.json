@@ -7,7 +7,9 @@
           "catalog",
           "parameter_help",
           "get_draft",
-          "get_list"
+          "get_list",
+          "script_catalog",
+          "get_script"
         ]
       }
     },
@@ -17,7 +19,9 @@
           "save_draft",
           "validate",
           "activate",
-          "apply_list"
+          "apply_list",
+          "check_script",
+          "save_script"
         ]
       }
     }

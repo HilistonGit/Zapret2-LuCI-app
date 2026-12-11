@@ -3,6 +3,8 @@
 'require rpc';
 'require zapret2.strategy-model as model';
 'require zapret2.lua-catalog as luaCatalog';
+'require zapret2.workflow as workflow';
+'require zapret2.script-library as scriptLibrary';
 
 const schema = rpc.declare({
     object: 'luci.zapret2.editor', method: 'parameter_help', expect: { '': {} }, reject: true
@@ -56,28 +58,34 @@ function hint(text) {
 }
 
 return baseclass.extend({
-    create(raw) {
+    create(raw, owner) {
         this.raw = raw;
         this.openState = new WeakMap();
         this.help = {};
-        this.mode = 'visual';
+        this.mode = 'workflow';
         this.globalOpen = false;
         this.visual = E('div', { class: 'z2-builder', id: 'z2-mode-visual' });
         this.text = E('div', { class: 'z2-raw-panel', id: 'z2-mode-text' }, [
             E('p', {}, [_('Здесь доступен исходный формат nfqws2. Переход между режимами сам по себе не меняет текст.')]),
             raw
         ]);
-        this.visualButton = button(_('Конструктор'), () => this.setMode('visual'), { 'aria-controls': 'z2-mode-visual' });
-        this.textButton = button(_('Текст'), () => this.setMode('text'), { 'aria-controls': 'z2-mode-text' });
+        this.workflow = workflow;
+        this.library = scriptLibrary;
+        const flowPanel = E('div', { id: 'z2-mode-workflow' }, [this.workflow.create(this)]);
+        const libraryPanel = E('div', { id: 'z2-mode-library' }, [this.library.create(this, owner)]);
+        this.panels = { workflow: flowPanel, visual: this.visual, text: this.text, library: libraryPanel };
+        this.modeButtons = {};
+        const names = { workflow: _('Базовый'), visual: _('Продвинутый'), text: _('Текст'), library: _('Lua-файлы') };
+        for (const [mode, title] of Object.entries(names)) {
+            this.modeButtons[mode] = button(title, () => this.setMode(mode), { 'aria-controls': 'z2-mode-' + mode });
+        }
         this.legend = E('div', { class: 'z2-builder-legend' }, ['filter', 'scope', 'action'].map(type =>
             E('span', { class: 'z2-builder-badge', 'data-kind': type }, [labels[type]])));
-        const root = E('div', {}, [
-            E('div', { class: 'z2-builder-toolbar', role: 'group', 'aria-label': _('Режим редактора') }, [
-                this.visualButton, this.textButton
-            ]),
-            this.legend, this.visual, this.text
+        const root = E('div', { class: 'z2-strategy-workspace' }, [
+            E('div', { class: 'z2-builder-toolbar', role: 'group', 'aria-label': _('Режим редактора') }, Object.values(this.modeButtons)),
+            this.legend, ...Object.values(this.panels)
         ]);
-        this.setMode('visual');
+        this.setMode('workflow');
         return root;
     },
 
@@ -94,17 +102,25 @@ return baseclass.extend({
 
     setMode(mode) {
         this.mode = mode;
-        this.visual.hidden = this.legend.hidden = mode !== 'visual';
-        this.text.hidden = mode !== 'text';
-        this.visualButton.setAttribute('aria-pressed', String(mode === 'visual'));
-        this.textButton.setAttribute('aria-pressed', String(mode === 'text'));
-        if (mode === 'visual') this.reload();
+        this.legend.hidden = mode !== 'visual';
+        for (const id of Object.keys(this.panels)) {
+            this.panels[id].hidden = id !== mode;
+            this.modeButtons[id].setAttribute('aria-pressed', String(mode === id));
+        }
+        this.reload(false);
+        if (mode === 'library') this.library.refresh();
     },
 
-    reload() {
-        if (this.mode !== 'visual') return;
+    reload(reset = true) {
+        if (reset) this.workflow.reset();
         this.doc = model.parse(this.raw.value);
         this.render();
+    },
+
+    render() {
+        if (this.mode === 'workflow') this.workflow.render();
+        else if (this.mode === 'visual') this.renderAdvanced();
+        else if (this.mode === 'library') this.library.renderOrder();
     },
 
     commit(render) {
@@ -119,15 +135,16 @@ return baseclass.extend({
         this.commit(true);
     },
 
-    moveButtons(items, index, description) {
+    moveButtons(items, index, description, events = {}) {
         return E('div', { class: 'z2-builder-reorder' }, [
-            button('↑', () => this.move(items, index, -1), {
+            button('↑', () => events.move ? events.move(-1) : this.move(items, index, -1), {
                 disabled: index === 0 || null, 'aria-label': _('Выше: ') + description, title: _('Переместить выше')
             }),
-            button('↓', () => this.move(items, index, 1), {
+            button('↓', () => events.move ? events.move(1) : this.move(items, index, 1), {
                 disabled: index === items.length - 1 || null, 'aria-label': _('Ниже: ') + description, title: _('Переместить ниже')
             }),
             button(_('Удалить'), () => {
+                if (events.remove) return events.remove();
                 items.splice(index, 1);
                 this.commit(true);
             }, { 'aria-label': _('Удалить: ') + description })
@@ -304,14 +321,14 @@ return baseclass.extend({
         return block;
     },
 
-    row(items, index) {
+    row(items, index, events = {}) {
         const original = items[index];
         const item = model.option(original);
         if (!item) {
             if (!original.trim()) return null;
             return E('li', { class: 'z2-builder-row', 'data-kind': 'custom' }, [
                 E('div', {}, [E('code', {}, [original]), hint(_('Эту строку можно изменить в текстовом режиме.'))]),
-                this.moveButtons(items, index, _('Строка %s').format(index + 1))
+                this.moveButtons(items, index, _('Строка %s').format(index + 1), events)
             ]);
         }
         const type = model.kind(item.name);
@@ -319,6 +336,7 @@ return baseclass.extend({
             item.value = value;
             items[index] = model.encode(item);
             this.commit(false);
+            if (events.changed) events.changed();
         };
         const value = input('--' + item.name, item.value || '', value => set(value));
         value.placeholder = this.help[item.name]?.syntax || _('Значение');
@@ -339,7 +357,7 @@ return baseclass.extend({
                 type === 'action' ? this.luaField(item, set) :
                     E('div', { class: 'z2-value-row' }, [value, E('label', {}, [bare, ' ', _('Без значения')])])
             ]),
-            this.moveButtons(items, index, '--' + item.name)
+            this.moveButtons(items, index, '--' + item.name, events)
         ]);
     },
 
@@ -417,7 +435,7 @@ return baseclass.extend({
         ]);
     },
 
-    render() {
+    renderAdvanced() {
         if (this.doc.blocked) {
             this.visual.replaceChildren(
                 hint(_('Строки с продолжением или незакрытой кавычкой оставлены как есть. Измените их в текстовом режиме.')),

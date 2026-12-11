@@ -42,7 +42,7 @@ return baseclass.extend({
         this.service = textarea(_('Переменные OpenWrt'), 6);
         this.service.placeholder = 'NFQWS2_PORTS_TCP=80,443\nNFQWS2_TCP_PKT_OUT=20\nDISABLE_IPV6=1';
         this.builder = builder;
-        this.builderNode = this.builder.create(this.raw);
+        this.builderNode = this.builder.create(this.raw, owner);
         this.active = E('code', { class: 'z2-path' });
         this.result = E('p', { class: 'z2-release-result', role: 'status' });
         this.log = E('pre', { class: 'z2-entries' });
@@ -62,7 +62,7 @@ return baseclass.extend({
             this.active,
             E('div', { class: 'z2-edit-toolbar' }, [this.source, this.loadButton, this.name]),
             field(_('Аргументы nfqws2'), [
-                E('p', {}, [_('Записывайте аргументы в формате файла стратегии. Параметры запуска procd задаёт OpenWrt.')]),
+                E('p', {}, [_('Все режимы редактируют один черновик. Параметры запуска procd задаёт OpenWrt.')]),
                 this.builderNode
             ]),
             E('details', { class: 'z2-editor-extra' }, [

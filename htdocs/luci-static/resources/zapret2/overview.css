@@ -177,3 +177,78 @@
 .z2-lua-param { min-width: 0; display: grid; align-content: start; gap: .3rem; padding: .25rem 0; }
 .z2-lua-catalog label.z2-lua-param-flag { display: flex; align-items: center; gap: .4rem; }
 .z2-lua-catalog .z2-lua-arg { margin-top: .45rem; }
+/* Editing workspace */
+.z2-edit { padding: clamp(.85rem, 2.4vw, 1.45rem); }
+.z2-edit-toolbar { padding: .65rem; border-radius: .65rem; border: 1px solid var(--z2-edge); background: #101f2e; }
+.z2-builder-toolbar { display: flex; padding: .27rem; gap: .22rem; width: fit-content; max-width: 100%; margin: .65rem 0 1rem;
+    border: 1px solid var(--z2-edge); border-radius: .65rem; background: #101f2e; }
+.z2-builder-toolbar .z2-button { border-color: transparent; background: transparent; }
+.z2-builder-toolbar .z2-button[aria-pressed="true"] { border-color: #3a6176; background: #244356; color: var(--z2-text); }
+.z2-builder .z2-builder-card { background: #132638; padding: .75rem; border-radius: .65rem; }
+.z2-builder .z2-builder-card summary { padding: .45rem .25rem; }
+.z2-builder .z2-builder-row { background: #101f2e; border-radius: .48rem; }
+.z2-builder .z2-builder-card > .z2-builder-reorder > .z2-button:last-child,
+.z2-flow-rule-actions > .z2-button:last-child { color: #ffc0bd; }
+.z2-builder .z2-builder-card > .z2-builder-reorder { background: #101f2e; border-radius: .4rem; padding: .2rem; }
+.z2-lua-catalog-description { padding-bottom: .28rem; }
+.z2-dashboard .z2-flow-node code, .z2-script-library code { overflow-wrap: anywhere; }
+/* Vertical workflow */
+.z2-flow { display: grid; gap: .85rem; }
+.z2-flow-lead { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
+.z2-flow-lead h3 { font-size: 1.22rem; font-weight: 720; margin-bottom: .3rem; }
+.z2-dashboard .z2-flow-lead p { color: var(--z2-muted); margin: 0; }
+.z2-flow-layout, .z2-script-layout { display: grid; grid-template-columns: minmax(9rem, 15rem) minmax(0, 1fr); gap: .8rem; align-items: start; }
+.z2-flow-nav, .z2-flow-canvas, .z2-script-editor, .z2-script-order-card {
+    display: grid; gap: .55rem; min-width: 0; background: #101f2e; border: 1px solid var(--z2-edge); border-radius: .65rem; padding: .65rem;
+}
+.z2-flow-nav { max-height: 36rem; overflow: auto; }
+.z2-flow-nav > .z2-caption { padding: .25rem .4rem; }
+.z2-dashboard .z2-flow-nav-button { display: grid; grid-template-columns: 1.7rem minmax(0, 1fr); align-items: center;
+    gap: .45rem; width: 100%; min-width: 0; text-align: left; color: var(--z2-text); background: #122335;
+    border: 1px solid transparent; border-radius: .45rem; padding: .45rem; cursor: pointer; overflow-wrap: anywhere; }
+.z2-dashboard .z2-flow-nav-button[aria-current] { border-color: #5daab0; background: #1b3d49; }
+.z2-dashboard .z2-flow-nav-button:hover { border-color: #45677e; }
+.z2-flow-nav-number, .z2-flow-node-number { display: grid; place-items: center; width: 1.55rem; height: 1.55rem;
+    color: #b7d7e8; background: #264259; border-radius: .35rem; font-size: .79rem; font-weight: 700; }
+.z2-flow-nav-label, .z2-flow-node-label { display: grid; gap: .18rem; min-width: 0; }
+.z2-flow-nav-label small, .z2-flow-node-label small { color: var(--z2-muted); }
+.z2-flow-canvas-head { display: flex; justify-content: space-between; gap: .65rem; padding: .3rem .2rem .65rem; }
+.z2-flow-canvas-head h3 { font-size: 1.2rem; font-weight: 720; overflow-wrap: anywhere; }
+.z2-flow-rule-actions { display: flex; flex-wrap: wrap; gap: .3rem; align-content: flex-start; }
+.z2-flow-rule-actions .z2-button { min-height: 2rem; padding: .2rem .46rem; }
+.z2-flow-chain { list-style: none; padding: 0; margin: 0; display: grid; gap: 1rem; }
+.z2-flow-node { position: relative; min-width: 0; }
+.z2-flow-node + .z2-flow-node::before { content: ''; position: absolute; width: 2px; left: 1.42rem; top: -1rem; height: 1rem; background: #416079; }
+.z2-dashboard .z2-flow-node-button { display: grid; grid-template-columns: 1.55rem minmax(0,1fr) auto; align-items: center;
+    gap: .6rem; width: 100%; padding: .65rem; text-align: left; border: 1px solid #34516a; border-radius: .5rem;
+    color: var(--z2-text); background: #142a3d; cursor: pointer; }
+.z2-flow-node[data-kind="filter"] .z2-flow-node-button { border-left: 3px solid #71addc; }
+.z2-flow-node[data-kind="scope"] .z2-flow-node-button { border-left: 3px solid #c39b5c; }
+.z2-flow-node[data-kind="action"] .z2-flow-node-button { border-left: 3px solid #63c9ad; }
+.z2-dashboard .z2-flow-node-button[aria-expanded="true"] { background: #1a374a; }
+.z2-flow-node-chevron { color: #9cdbdf; font-size: 1.25rem; padding: 0 .1rem; }
+.z2-flow-node-label code { color: #bbd5e5; background: transparent; white-space: normal; padding: 0; font-size: .8rem; }
+.z2-flow-inspector { margin: .38rem 0 0 .4rem; }
+.z2-flow-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem; padding-top: .5rem; }
+.z2-flow .z2-input, .z2-script-library .z2-input { width: 100%; min-width: 0; }
+.z2-script-library { display: grid; gap: .85rem; }
+.z2-script-editor > label { display: grid; gap: .25rem; }
+.z2-script-files { display: grid; gap: .3rem; min-width: 0; }
+.z2-script-editor { padding: .8rem; }
+.z2-script-status { padding: .55rem; margin: 0; background: #122b3b; color: var(--z2-text); overflow-wrap: anywhere; white-space: pre-wrap; }
+.z2-script-status[data-kind="error"] { color: #ffc0bd; }
+.z2-script-order-card { padding: .8rem; }
+.z2-script-order-card h3 { font-size: 1.1rem; }
+.z2-script-order { display: grid; gap: .38rem; }
+.z2-script-order-row { display: grid; grid-template-columns: 1.55rem minmax(0,1fr) auto;
+    align-items: center; gap: .5rem; border: 1px solid var(--z2-edge); border-radius: .43rem; padding: .42rem; }
+.z2-script-order-row > div:nth-child(2) { display: grid; gap: .12rem; }
+.z2-script-order-row code { background: transparent; color: #c3ebf1; }
+@media (max-width: 740px) {
+    .z2-flow-layout, .z2-script-layout { grid-template-columns: 1fr; }
+    .z2-flow-nav { max-height: 13rem; }
+}
+@media (max-width: 480px) {
+    .z2-script-order-row { grid-template-columns: 1.55rem minmax(0,1fr); }
+    .z2-script-order-row > .z2-builder-reorder { grid-column: 2; }
+}

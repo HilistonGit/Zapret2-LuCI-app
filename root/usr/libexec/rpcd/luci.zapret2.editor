@@ -298,6 +298,119 @@ validate_options() (
 )
 fail() { report error "$*"; exit 1; }
 
+script_file() {
+    valid_id "$1" || return 1
+    printf '%s/scripts/%s.lua\n' "$home" "$1"
+}
+
+script_catalog() {
+    local file name
+    json_init
+    json_add_array scripts
+    for file in "$home"/scripts/*.lua; do
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        name=${file##*/}
+        name=${name%.lua}
+        valid_id "$name" && json_add_string "" "$name"
+    done
+    json_close_array
+    json_dump
+}
+
+get_script() {
+    local name file
+    json_get_var name name
+    file=$(script_file "$name") || { reply 0 'Неверное имя файла Lua.'; return; }
+    short_file "$file" && [ ! -L "$file" ] || { reply 0 'Файл Lua недоступен.'; return; }
+    json_init
+    json_add_boolean ok 1
+    json_add_string name "$name"
+    json_add_string text "$(cat "$file")"
+    json_add_string revision "$(sum "$file")"
+    json_dump
+}
+
+compile_lua() {
+    # The only Lua code executed here is the fixed loadfile wrapper.
+    # loadfile compiles, but does not invoke, the returned chunk.
+    "$binary" --intercept=0 "--lua-init=assert(loadfile('$1'))"
+}
+
+script_request() {
+    local action="$1" name text revision file work output message
+    json_get_vars name text revision
+    if ! valid_id "$name" || [ "${#text}" -gt 16384 ]; then
+        reply 0 'Имя файла: до 32 строчных латинских букв, цифр, дефисов или подчёркиваний. Текст — до 16 КиБ.'
+        return
+    fi
+    if [ "$action" = save_script ]; then
+        locked || { reply 0 'Дождитесь завершения текущей операции.'; return; }
+        trap unlock EXIT
+        file=$(script_file "$name") || { reply 0 'Неверное имя скрипта.'; return; }
+        if [ -L "$file" ] || { [ -f "$file" ] && [ "$revision" != "$(sum "$file")" ]; } ||
+            { [ ! -f "$file" ] && [ -n "$revision" ]; }; then
+            reply 0 'Файл уже существует или изменился. Откройте его заново.'
+            return
+        fi
+    fi
+    work=$(mktemp -d /tmp/z2-lua-check.XXXXXX) ||
+        { reply 0 'Не удалось создать временный файл проверки.'; return; }
+    if ! chmod 755 "$work" || ! clean "$text" > "$work/source.lua" || ! chmod 644 "$work/source.lua"; then
+        rm -f "$work/source.lua"
+        rmdir "$work"
+        reply 0 'Не удалось подготовить Lua к проверке.'
+        return
+    fi
+    if output=$(compile_lua "$work/source.lua" 2>&1); then
+        if [ "$action" = save_script ]; then
+            if mkdir -p "$home/scripts" && chmod 755 "$home" &&
+                chmod 600 "$work/source.lua" && atomic_copy "$work/source.lua" "$file"; then
+                json_init
+                json_add_boolean ok 1
+                json_add_string message 'Файл Lua сохранён. Действующие ревизии не менялись.'
+                json_add_string revision "$(sum "$file")"
+                json_dump
+            else
+                reply 0 'Не удалось сохранить файл Lua.'
+            fi
+        else
+            reply 1 'Синтаксис Lua корректен.'
+        fi
+    else
+        message=$(printf '%s\n' "$output" | tail -n 3 | sed "s@$work/source.lua@$name.lua@g")
+        reply 0 "${message:-Проверка синтаксиса Lua не прошла.}"
+    fi
+    rm -f "$work/source.lua"
+    rmdir "$work"
+}
+
+materialize_scripts() {
+    local out="$1" input="$2" revdir="$3" line name src dest init_seen=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            --lua-init=@luci-script)
+                [ -f "$revdir/script.lua" ] || fail 'Для ссылки @luci-script заполните поле Lua.'
+                [ "$init_seen" = 1 ] || printf '%s\n' "--lua-init=@$revdir/script.lua"
+                init_seen=1 ;;
+            --lua-init=@luci-file:*)
+                name=${line#--lua-init=@luci-file:}
+                src=$(script_file "$name") || fail 'Неверное имя Lua-файла в стратегии.'
+                short_file "$src" && [ ! -L "$src" ] || fail "Файл Lua $name не найден в библиотеке."
+                mkdir -p "$revdir/lua" && chmod 755 "$revdir/lua" || fail 'Не удалось создать каталог Lua ревизии.'
+                dest="$revdir/lua/$name.lua"
+                if [ ! -f "$dest" ]; then
+                    cp "$src" "$dest" && chmod 644 "$dest" || fail "Не удалось скопировать $name.lua."
+                    compile_lua "$dest" >&2 || fail "Файл $name.lua содержит синтаксическую ошибку."
+                fi
+                printf '%s\n' "--lua-init=@$dest" ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done < "$input" > "$out" || fail 'Не удалось подготовить порядок загрузки Lua.'
+    if [ "$init_seen" = 0 ] && [ -f "$revdir/script.lua" ]; then
+        printf '%s\n' "--lua-init=@$revdir/script.lua" >> "$out" || fail 'Не удалось подключить встроенный Lua.'
+    fi
+}
+
 worker() {
     local action="$1" job="$2" id="$3" path="$4" rev="$5"
     local old_pid user_arg mark_arg queue_arg active revision backup= restore=
@@ -315,10 +428,12 @@ worker() {
             fi
         fi
         [ -z "$staged" ] || rm -f "$staged"
-        rm -f "$job/entries" "$job/list-options" "$job/next-config"
+        rm -f "$job/entries" "$job/list-options" "$job/next-config" "$job/strategy.clean"
         rmdir "$job" 2>/dev/null
         if [ -n "$revision" ] && [ "$keep" = 0 ] && [ "$pending" = 0 ]; then
             rm -f "$revision/options.raw" "$revision/service" "$revision/script.lua" "$revision/strategy.opt"
+            rm -f "$revision/lua/"*.lua
+            rmdir "$revision/lua" 2>/dev/null
             rmdir "$revision" 2>/dev/null
         fi
         unlock
@@ -362,28 +477,12 @@ worker() {
         if [ -n "$lua" ]; then
             clean "$lua" > "$revision/script.lua" && chmod 644 "$revision/script.lua" ||
                 fail 'Не удалось записать Lua.'
-            "$binary" --intercept=0 "--lua-init=assert(loadfile('$revision/script.lua'))" ||
-                fail 'Lua содержит синтаксическую ошибку.'
-            :
-        else
-            : > "$revision/strategy.opt" || fail 'Не удалось записать параметры.'
+            compile_lua "$revision/script.lua" || fail 'Lua содержит синтаксическую ошибку.'
         fi
         options_valid "$revision/options.raw" && service_valid "$revision/service" ||
             fail 'Неверный формат параметров или использована опция, которой управляет OpenWrt.'
-        if [ -n "$lua" ]; then
-            awk -v flag="--lua-init=@$revision/script.lua" '
-                /^[[:space:]]*($|#)/ {next}
-                { sub(/[[:space:]]+$/, "") }
-                $0=="--lua-init=@luci-script" { if(!added++)print flag; next }
-                {print}
-                END {if(!added)print flag}
-            ' "$revision/options.raw" > "$revision/strategy.opt" || fail 'Не удалось подготовить аргументы.'
-        else
-            grep -q '^--lua-init=@luci-script[[:space:]]*$' "$revision/options.raw" &&
-                fail 'Для ссылки @luci-script заполните поле Lua.'
-            sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$revision/options.raw" > "$revision/strategy.opt" ||
-                fail 'Не удалось подготовить аргументы.'
-        fi
+        sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d; s/^[[:space:]]*//; s/[[:space:]]*$//'             "$revision/options.raw" > "$job/strategy.clean" || fail 'Не удалось подготовить параметры.'
+        materialize_scripts "$revision/strategy.opt" "$job/strategy.clean" "$revision"
         chmod 644 "$revision/strategy.opt" || fail 'Не удалось открыть аргументы для службы.'
         validate_options "$revision/strategy.opt" || fail 'Проверка nfqws2 завершилась ошибкой.'
         if [ "$action" = validate ]; then
@@ -430,17 +529,20 @@ parameter_help() {
 }
 
 case "${1:-}" in
-    list) printf '%s\n' '{"parameter_help":{},"catalog":{},"get_draft":{"id":"","source":""},"get_list":{"path":""},"save_draft":{"id":"","raw":"","lua":"","service":""},"validate":{"id":""},"activate":{"id":""},"apply_list":{"path":"","text":"","revision":""}}' ;;
+    list) printf '%s\n' '{"script_catalog":{},"get_script":{"name":""},"check_script":{"name":"","text":"","revision":""},"save_script":{"name":"","text":"","revision":""},"parameter_help":{},"catalog":{},"get_draft":{"id":"","source":""},"get_list":{"path":""},"save_draft":{"id":"","raw":"","lua":"","service":""},"validate":{"id":""},"activate":{"id":""},"apply_list":{"path":"","text":"","revision":""}}' ;;
     call)
         case "${2:-}" in
             catalog) catalog ;;
+            script_catalog) script_catalog ;;
             parameter_help) parameter_help ;;
-            get_draft|get_list|save_draft|validate|activate|apply_list)
+            get_draft|get_list|save_draft|get_script|check_script|save_script|validate|activate|apply_list)
                 load_request || { reply 0 'Некорректный запрос.'; exit; }
                 case "$2" in
                     get_draft) get_draft ;;
                     get_list) get_list ;;
                     save_draft) save_draft ;;
+                    get_script) get_script ;;
+                    check_script|save_script) script_request "$2" ;;
                     *) queue_work "$2" ;;
                 esac ;;
             *) exit 1 ;;
