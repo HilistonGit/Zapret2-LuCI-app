@@ -47,6 +47,15 @@ const luaHints = {
     pos: _('Позиция или последовательность позиций в формате этой функции.'),
     wsize: _('Значение поля TCP Window Size.'),
     scale: _('Показатель TCP Window Scale.'),
+    tcp_ts: _('Значение или поправка к TCP timestamp в формате функции.'),
+    tcp_seq: _('Поправка к номеру последовательности TCP.'),
+    tcp_ack: _('Поправка к номеру подтверждения TCP.'),
+    seqovl: _('Длина перекрытия TCP в байтах.'),
+    seqovl_pattern: _('Бинарные данные, которыми заполняется перекрытие.'),
+    tls_mod: _('Список изменений TLS, которые поддерживает эта функция.'),
+    ttl: _('Время жизни отправляемого пакета IPv4.'),
+    ttl6: _('Лимит переходов отправляемого пакета IPv6.'),
+    badsum: _('Флаг изменения контрольной суммы, если поддерживается функцией.'),
     host: _('Имя хоста, передаваемое выбранной функции.'),
     ip_id: _('Режим обработки IP ID, если его поддерживает функция.')
 };
@@ -130,10 +139,10 @@ return baseclass.extend({
     moveButtons(items, index, description) {
         return E('div', { class: 'z2-builder-reorder' }, [
             button('↑', () => this.move(items, index, -1), {
-                disabled: index === 0, 'aria-label': _('Выше: ') + description, title: _('Переместить выше')
+                disabled: index === 0 || null, 'aria-label': _('Выше: ') + description, title: _('Переместить выше')
             }),
             button('↓', () => this.move(items, index, 1), {
-                disabled: index === items.length - 1, 'aria-label': _('Ниже: ') + description, title: _('Переместить ниже')
+                disabled: index === items.length - 1 || null, 'aria-label': _('Ниже: ') + description, title: _('Переместить ниже')
             }),
             button(_('Удалить'), () => {
                 items.splice(index, 1);
