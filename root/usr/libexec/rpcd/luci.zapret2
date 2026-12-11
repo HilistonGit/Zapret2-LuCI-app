@@ -1,0 +1,83 @@
+#!/bin/sh
+set -u
+. /usr/share/libubox/jshn.sh
+
+init=/etc/init.d/zapret2
+binary=/opt/zapret2/nfq2/nfqws2
+updates=/usr/libexec/zapret2-updater
+state=/var/run/luci-zapret2
+downloads=/opt/zapret2-luci-releases
+
+running_info() {
+    ubus call service list '{"name":"zapret2"}' 2>/dev/null |
+        jsonfilter -e '@.zapret2.instances.*.running' 2>/dev/null |
+        grep -qx true
+}
+
+put_flag() {
+    local key="$1"
+    shift
+    if "$@"; then json_add_boolean "$key" 1; else json_add_boolean "$key" 0; fi
+}
+
+respond() {
+    json_init
+    json_add_boolean ok "$1"
+    json_add_string message "$2"
+    json_dump
+}
+
+status() {
+    json_init
+    put_flag installed test -x "$init"
+    put_flag running running_info
+    put_flag enabled "$init" enabled
+    put_flag busy test -d "$state/lock"
+    if [ -x "$binary" ]; then
+        json_add_string version "$("$binary" --version 2>/dev/null | sed -n '1p')"
+    fi
+    if [ -r /opt/zapret2/config ]; then
+        profile=$(sed -n 's|^NFQWS2_OPT="$(cat \(/opt/[a-zA-Z0-9._/-]*\.opt\))"$|\1|p' /opt/zapret2/config | tail -n 1)
+        json_add_string profile "$profile"
+        if [ -n "$profile" ] && [ -r "$profile" ]; then
+            put_flag ws grep -q '^--lua-desync=wssize:' "$profile"
+        fi
+    fi
+    [ ! -r "$state/latest" ] || json_add_string latest "$(cat "$state/latest")"
+    [ ! -r "$state/result" ] || json_add_string result "$(cat "$state/result")"
+    [ ! -r "$downloads/ready" ] || json_add_string downloaded "$(sed -n '1p' "$downloads/ready")"
+    json_dump
+}
+
+case "${1:-}" in
+    list) printf '%s\n' '{"status":{},"start":{},"stop":{},"restart":{},"enable":{},"disable":{},"check_release":{},"download":{},"apply_update":{}}' ;;
+    call)
+        # rpcd sends an argument object on stdin. All methods here take zero arguments.
+        read -r ignored || :
+        case "${2:-}" in
+            status) status ;;
+            start|stop|restart|enable|disable)
+                [ -x "$init" ] || { respond 0 "Zapret2 service is missing."; exit; }
+                umask 077
+                mkdir -p "$state" && mkdir "$state/lock" 2>/dev/null ||
+                    { respond 0 "Another operation is in progress."; exit; }
+                trap 'rmdir "$state/lock"' EXIT
+                if "$init" "$2" >/dev/null 2>&1; then
+                    respond 1 "Service command completed."
+                else
+                    respond 0 "Service command failed. Check the system log."
+                fi
+                ;;
+            check_release|download|apply_update)
+                [ -x "$updates" ] || { respond 0 "The update helper is missing."; exit; }
+                umask 077
+                mkdir -p "$state" && mkdir "$state/lock" 2>/dev/null ||
+                    { respond 0 "Another operation is in progress."; exit; }
+                "$updates" "$2" </dev/null >/dev/null 2>&1 &
+                respond 1 "Operation started."
+                ;;
+            *) exit 1 ;;
+        esac
+        ;;
+    *) exit 1 ;;
+esac

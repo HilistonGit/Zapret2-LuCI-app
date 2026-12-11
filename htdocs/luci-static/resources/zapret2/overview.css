@@ -1,0 +1,10 @@
+.z2-page { max-width: 70rem; }
+.z2-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; }
+.z2-metric { display: flex; flex-direction: column; gap: .4rem; border: 1px solid currentColor; border-radius: .5rem; padding: .8rem 1rem; min-width: 0; }
+.z2-label { opacity: .8; }
+.z2-value { font-weight: 650; overflow-wrap: anywhere; }
+.z2-value[data-state="on"] { color: #218257; }
+.z2-panel { margin-top: 1.25rem; }
+.z2-profile { overflow-wrap: anywhere; }
+.z2-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .75rem 0; }
+.z2-message { overflow-wrap: anywhere; }

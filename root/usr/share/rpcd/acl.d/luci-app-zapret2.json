@@ -1,0 +1,26 @@
+{
+  "luci-app-zapret2": {
+    "description": "View and manage Zapret2",
+    "read": {
+      "ubus": {
+        "luci.zapret2": [
+          "status"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "luci.zapret2": [
+          "start",
+          "stop",
+          "restart",
+          "enable",
+          "disable",
+          "check_release",
+          "download",
+          "apply_update"
+        ]
+      }
+    }
+  }
+}

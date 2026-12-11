@@ -1,0 +1,157 @@
+#!/bin/sh
+set -u
+umask 077
+
+state=/var/run/luci-zapret2
+downloads=/opt/zapret2-luci-releases
+init=/etc/init.d/zapret2
+binary=/opt/zapret2/nfq2/nfqws2
+base=https://github.com/bol-van/zapret2/releases
+api=https://api.github.com/repos/bol-van/zapret2/releases/latest
+scratch=
+
+cleanup() {
+    [ -z "$scratch" ] || rm -f "$scratch"
+    rmdir "$state/lock" 2>/dev/null
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+[ -d "$state/lock" ] || exit 1
+
+report() {
+    printf '%s\n' "$*" > "$state/result.next" &&
+        mv "$state/result.next" "$state/result"
+}
+fail() { report "$*"; exit 1; }
+semver() { printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; }
+digest_ok() { printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{64}$'; }
+curl_https() {
+    curl --disable -fsSL --proto '=https' --proto-redir '=https' \
+        --connect-timeout 8 --max-time 100 --max-redirs 5 "$@"
+}
+installed_version() {
+    "$1" --version 2>/dev/null | sed -n '1s/.* version \(v[0-9][0-9.]*\).*/\1/p'
+}
+abi() {
+    "$1" --version 2>/dev/null | sed -n '1s/.*lua_compat_ver[[:space:]]\([0-9][0-9]*\).*/\1/p'
+}
+fetch_info() {
+    report 'Reading the official GitHub release…'
+    curl_https --max-filesize 1048576 -o "$state/release.json" "$api" ||
+        fail 'Could not load the GitHub release.'
+    tag=$(jsonfilter -i "$state/release.json" -e '@.tag_name')
+    semver "$tag" || fail 'The release tag is unsupported.'
+    archive="zapret2-$tag.tar.gz"
+    digest=$(
+        jsonfilter -i "$state/release.json" -e '@.assets[*]' |
+        while IFS= read -r asset; do
+            [ "$(jsonfilter -s "$asset" -e '@.name')" = "$archive" ] || continue
+            jsonfilter -s "$asset" -e '@.digest'
+            break
+        done
+    )
+    case "$digest" in sha256:*) digest=${digest#sha256:} ;; *) digest= ;; esac
+    digest_ok "$digest" || fail 'GitHub did not provide a SHA-256 digest for the archive.'
+    printf '%s\n' "$tag" > "$state/latest"
+}
+check_archive() {
+    local hash
+    hash=$(sha256sum "$1") || return 1
+    [ "${hash%% *}" = "$2" ]
+}
+release_download() {
+    fetch_info
+    mkdir -p "$downloads" || fail 'Could not create the release directory.'
+    scratch=$(mktemp "$downloads/.download.XXXXXX") || fail 'Could not create a temporary file.'
+    report "Downloading $tag…"
+    curl_https --max-filesize 33554432 -o "$scratch" "$base/download/$tag/$archive" ||
+        fail 'Download failed or exceeds the size limit.'
+    check_archive "$scratch" "$digest" || fail 'The archive SHA-256 does not match GitHub.'
+    mv "$scratch" "$downloads/$archive" || fail 'Could not save the verified archive.'
+    scratch=
+    { printf '%s\n' "$tag"; printf '%s\n' "$digest"; } > "$downloads/ready.next" &&
+        mv "$downloads/ready.next" "$downloads/ready" || fail 'Could not record the download.'
+    report "$tag downloaded and verified."
+}
+running_pid() {
+    local instances
+    instances=$(ubus call service list '{"name":"zapret2"}' 2>/dev/null) || return 1
+    printf '%s' "$instances" | jsonfilter -e '@.zapret2.instances.*.pid' 2>/dev/null |
+    while IFS= read -r proc; do
+        case "$proc" in ''|*[!0-9]*) continue ;; esac
+        [ "$(readlink "/proc/$proc/exe" 2>/dev/null)" = "$target" ] || continue
+        printf '%s\n' "$proc"
+        break
+    done
+}
+wait_running() {
+    local attempt=0
+    while [ "$attempt" -lt 6 ]; do
+        [ -n "$(running_pid)" ] && return 0
+        attempt=$((attempt + 1))
+        sleep 1
+    done
+    return 1
+}
+update_binary() {
+    [ -r "$downloads/ready" ] || fail 'Download a release first.'
+    tag=$(sed -n '1p' "$downloads/ready")
+    digest=$(sed -n '2p' "$downloads/ready")
+    semver "$tag" && digest_ok "$digest" || fail 'Invalid download metadata.'
+    archive="$downloads/zapret2-$tag.tar.gz"
+    check_archive "$archive" "$digest" || fail 'The stored archive failed verification.'
+    [ -x "$init" ] && [ -x "$binary" ] || fail 'Install Zapret2 before applying a binary update.'
+    target=$(readlink -f "$binary") || fail 'Could not locate nfqws2.'
+    case "$target" in
+        /opt/zapret2/binaries/linux-*/nfqws2) ;;
+        *) fail 'Unsupported installation layout.' ;;
+    esac
+    arch=$(basename "$(dirname "$target")")
+    case "$arch" in linux-arm64|linux-arm|linux-x86_64|linux-x86|linux-mips|linux-mipsel|linux-mips64|linux-mips64el|linux-riscv64) ;; *) fail 'Unsupported architecture.' ;; esac
+    active_pid=$(running_pid)
+    [ -n "$active_pid" ] || fail 'Start Zapret2 before updating so its active settings can be validated.'
+    current=$(installed_version "$binary")
+    semver "$current" || fail 'Could not identify the installed version.'
+    [ "$tag" != "$current" ] || fail "$tag is already installed."
+    printf '%s\n%s\n' "$current" "$tag" |
+        awk -F '[v.]' 'NR==1 { a=$2;b=$3;c=$4;next } { exit !($2>a || ($2==a && ($3>b || ($3==b && $4>c)))) }' ||
+        fail 'The selected release is older than the installed version.'
+
+    report "Validating $tag with the active configuration…"
+    scratch=$(mktemp "$(dirname "$target")/.nfqws2-next.XXXXXX") || fail 'Could not stage nfqws2.'
+    entry="zapret2-$tag/binaries/$arch/nfqws2"
+    tar -xOzf "$archive" "$entry" > "$scratch" && chmod 755 "$scratch" ||
+        fail 'The archive has no compatible nfqws2 binary.'
+    [ "$(installed_version "$scratch")" = "$tag" ] || fail 'The downloaded binary did not identify itself as the selected release.'
+    old_abi=$(abi "$binary")
+    [ -n "$old_abi" ] && [ "$(abi "$scratch")" = "$old_abi" ] ||
+        fail 'This update requires new Lua files. The current installation is intact.'
+    [ -r "/proc/$active_pid/cmdline" ] || fail 'Zapret2 changed state during the update.'
+    xargs -0 sh -c 'shift; [ "$#" -gt 0 ] && exec "$0" --dry-run "$@"' "$scratch" \
+        < "/proc/$active_pid/cmdline" > "$state/validation.log" 2>&1 ||
+        fail 'The release failed validation with the active profile.'
+
+    backup=$(mktemp "$downloads/nfqws2-$current.backup.XXXXXX") || fail 'Could not allocate a backup.'
+    cp -p "$target" "$backup" || fail 'Could not back up the running binary.'
+    mv "$scratch" "$target" || fail 'Could not install the new binary.'
+    scratch=
+    report "Starting $tag…"
+    if "$init" restart_daemons >/dev/null 2>&1 && wait_running; then
+        report "$tag is running. Previous binary saved as $(basename "$backup")."
+        return
+    fi
+    scratch=$(mktemp "$(dirname "$target")/.nfqws2-rollback.XXXXXX") &&
+        cp -p "$backup" "$scratch" && mv "$scratch" "$target" ||
+        fail "Restart failed. Restore $(basename "$backup") from $downloads."
+    scratch=
+    "$init" restart_daemons >/dev/null 2>&1 && wait_running ||
+        fail 'The previous binary was restored, but the service could not restart. Check the system log.'
+    fail 'The new release failed to start. The previous binary was restored and restarted.'
+}
+
+case "${1:-}" in
+    check_release) fetch_info; report "Latest stable release: $tag." ;;
+    download) release_download ;;
+    apply_update) update_binary ;;
+    *) fail 'Unsupported operation.' ;;
+esac
