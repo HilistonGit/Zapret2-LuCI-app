@@ -1,5 +1,4 @@
 #!/bin/sh
-set -u
 . /usr/share/libubox/jshn.sh
 
 init=/etc/init.d/zapret2
@@ -53,7 +52,6 @@ case "${1:-}" in
     list) printf '%s\n' '{"status":{},"start":{},"stop":{},"restart":{},"enable":{},"disable":{},"check_release":{},"download":{},"apply_update":{}}' ;;
     call)
         # rpcd sends an argument object on stdin. All methods here take zero arguments.
-        read -r ignored || :
         case "${2:-}" in
             status) status ;;
             start|stop|restart|enable|disable)
