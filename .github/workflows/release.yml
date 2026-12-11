@@ -95,9 +95,23 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: openwrt-*-x86_64
-          path: dist
-          merge-multiple: true
+          pattern: openwrt-*
+          path: artifacts
+
+      - name: Verify that the builds for each architecture are identical
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir dist
+          for series in 24.10.8 25.12.6; do
+            canonical=(artifacts/openwrt-"$series"-x86_64/*)
+            [[ ${#canonical[@]} == 1 && -f "${canonical[0]}" ]]
+            package="${canonical[0]##*/}"
+            for arch in aarch64_cortex-a72 mips_24kc; do
+              cmp "${canonical[0]}" "artifacts/openwrt-$series-$arch/$package"
+            done
+            cp "${canonical[0]}" "dist/$package"
+          done
 
       - name: Publish universal packages and checksums
         shell: bash
@@ -107,6 +121,15 @@ jobs:
           set -euo pipefail
           cd dist
           sha256sum ./*.ipk ./*.apk > SHA256SUMS
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            existing="$(mktemp -d)"
+            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$existing" \
+              --pattern '*.ipk' --pattern '*.apk' --pattern SHA256SUMS
+            for file in ./*.ipk ./*.apk SHA256SUMS; do
+              cmp "$file" "$existing/${file##*/}"
+            done
+            exit 0
+          fi
           cat > release-notes.md <<'EOF'
           ## Установка
 
