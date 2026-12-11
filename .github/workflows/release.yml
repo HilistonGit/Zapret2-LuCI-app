@@ -1,0 +1,126 @@
+name: Build OpenWrt release
+
+on:
+  push:
+    tags: ['v*.*.*-r*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: OpenWrt ${{ matrix.openwrt }} · ${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        openwrt: ['24.10.8', '25.12.6']
+        arch: ['x86_64', 'aarch64_cortex-a72', 'mips_24kc']
+    env:
+      OPENWRT_VERSION: ${{ matrix.openwrt }}
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Stage the LuCI package
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/feed/luci-app-zapret2"
+          mkdir -p "$package" "$RUNNER_TEMP/sdk-output"
+          git archive HEAD Makefile LICENSE htdocs root | tar -x -C "$package"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="$(awk '$1 == "PKG_VERSION:=" {print $2}' "$package/Makefile")"
+            revision="$(awk '$1 == "PKG_RELEASE:=" {print $2}' "$package/Makefile")"
+            [[ "$GITHUB_REF_NAME" == "v$version-r$revision" ]]
+          fi
+          while IFS= read -r -d '' script; do
+            node --check "$script"
+          done < <(find "$package/htdocs" -type f -name '*.js' -print0)
+          for script in "$package"/root/usr/libexec/rpcd/* "$package"/root/usr/libexec/zapret2-updater; do
+            test -x "$script"
+            sh -n "$script"
+          done
+
+      - name: Build with the official OpenWrt SDK
+        uses: openwrt/gh-action-sdk@f5813d30eeef3534b58ac7e79c5d8842b6035434
+        env:
+          ARCH: ${{ matrix.arch }}-${{ matrix.openwrt }}
+          ARTIFACTS_DIR: ${{ runner.temp }}/sdk-output
+          FEED_DIR: ${{ runner.temp }}/feed
+          PACKAGES: luci-app-zapret2
+          V: s
+
+      - name: Select and check package
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$OPENWRT_VERSION" in
+            24.10.*) series=24.10; ext=ipk ;;
+            25.12.*) series=25.12; ext=apk ;;
+          esac
+          mapfile -t packages < <(find "$RUNNER_TEMP/sdk-output/bin" -type f -name "luci-app-zapret2*.$ext")
+          [[ ${#packages[@]} == 1 ]]
+          if [[ "$ext" == ipk ]]; then
+            tar -xzOf "${packages[0]}" ./control.tar.gz | tar -xzOf - ./control > "$RUNNER_TEMP/ipk.control"
+            grep -x 'Package: luci-app-zapret2' "$RUNNER_TEMP/ipk.control"
+            grep -x 'Architecture: all' "$RUNNER_TEMP/ipk.control"
+          fi
+          version="$(awk '$1 == "PKG_VERSION:=" {print $2}' Makefile)"
+          revision="$(awk '$1 == "PKG_RELEASE:=" {print $2}' Makefile)"
+          mkdir -p dist
+          cp "${packages[0]}" "dist/luci-app-zapret2_${version}-r${revision}_openwrt-${series}_all.$ext"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: openwrt-${{ matrix.openwrt }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: openwrt-*-x86_64
+          path: dist
+          merge-multiple: true
+
+      - name: Publish universal packages and checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum ./*.ipk ./*.apk > SHA256SUMS
+          cat > release-notes.md <<'EOF'
+          ## Установка
+
+          | OpenWrt | Файл |
+          | --- | --- |
+          | 24.10.x · opkg | `*_openwrt-24.10_all.ipk` |
+          | 25.12.x · apk | `*_openwrt-25.12_all.apk` |
+
+          Панель LuCI не содержит исполняемого файла Zapret2. Пакеты универсальные: каждая ветка собрана официальными SDK для x86_64, aarch64_cortex-a72 и mips_24kc. Проверьте сумму пакета по `SHA256SUMS`.
+
+          ## Что внутри
+
+          Граф правил и шагов с перетаскиванием, продвинутый и текстовый редакторы, библиотека Lua, проверка и откат стратегий, пользовательские списки и управление обновлениями Zapret2.
+          EOF
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Zapret2 LuCI ${GITHUB_REF_NAME#v}" --notes-file release-notes.md \
+            ./*.ipk ./*.apk SHA256SUMS

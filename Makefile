@@ -1,5 +1,10 @@
 include $(TOPDIR)/rules.mk
 
+PKG_VERSION:= 0.5.1
+PKG_RELEASE:= 2
+
+LUCI_MINIFY_JS:=0
+LUCI_MINIFY_CSS:=0
 LUCI_TITLE:=LuCI support for Zapret2
 LUCI_DEPENDS:=+luci-base +rpcd +jshn +curl +ca-bundle
 LUCI_PKGARCH:=all
