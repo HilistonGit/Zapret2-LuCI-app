@@ -71,7 +71,7 @@ return view.extend({
         this.detailsError = false;
         this.currentTab = 'overview';
         this.releaseChecked = false;
-        this.editor = new strategyEditor();
+        this.editor = strategyEditor;
 
         const f = (name, cls, tag = 'span') => {
             this.fields[name] = E(tag, { class: cls || '' });
