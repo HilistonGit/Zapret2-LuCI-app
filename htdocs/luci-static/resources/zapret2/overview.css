@@ -168,3 +168,12 @@
     .z2-lua-arg { grid-template-columns: repeat(2, minmax(0,1fr)); }
     .z2-lua-arg .z2-button { justify-self: end; }
 }
+.z2-lua-catalog select { max-width: 100%; }
+.z2-lua-catalog-description { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .65rem; }
+.z2-lua-catalog-description a { color: var(--z2-accent); font-size: .82rem; }
+.z2-lua-param-group { min-width: 0; border: 1px solid var(--z2-edge); border-radius: .4rem; padding: .5rem .65rem; }
+.z2-lua-param-group summary { cursor: pointer; font-weight: 650; }
+.z2-lua-param-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .6rem .8rem; margin-top: .5rem; }
+.z2-lua-param { min-width: 0; display: grid; align-content: start; gap: .3rem; padding: .25rem 0; }
+.z2-lua-catalog label.z2-lua-param-flag { display: flex; align-items: center; gap: .4rem; }
+.z2-lua-catalog .z2-lua-arg { margin-top: .45rem; }

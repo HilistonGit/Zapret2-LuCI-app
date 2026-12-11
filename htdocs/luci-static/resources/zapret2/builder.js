@@ -2,6 +2,7 @@
 'require baseclass';
 'require rpc';
 'require zapret2.strategy-model as model';
+'require zapret2.lua-catalog as luaCatalog';
 
 const schema = rpc.declare({
     object: 'luci.zapret2.editor', method: 'parameter_help', expect: { '': {} }, reject: true
@@ -40,24 +41,6 @@ const hints = {
 const labels = {
     filter: _('Фильтр'), scope: _('Область действия'), action: _('Действие Lua'),
     profile: _('Профиль'), global: _('Запуск'), custom: _('Параметр')
-};
-const luaHints = {
-    blob: _('Имя уже загруженных бинарных данных.'),
-    repeats: _('Число повторов, если его поддерживает функция.'),
-    pos: _('Позиция или последовательность позиций в формате этой функции.'),
-    wsize: _('Значение поля TCP Window Size.'),
-    scale: _('Показатель TCP Window Scale.'),
-    tcp_ts: _('Значение или поправка к TCP timestamp в формате функции.'),
-    tcp_seq: _('Поправка к номеру последовательности TCP.'),
-    tcp_ack: _('Поправка к номеру подтверждения TCP.'),
-    seqovl: _('Длина перекрытия TCP в байтах.'),
-    seqovl_pattern: _('Бинарные данные, которыми заполняется перекрытие.'),
-    tls_mod: _('Список изменений TLS, которые поддерживает эта функция.'),
-    ttl: _('Время жизни отправляемого пакета IPv4.'),
-    ttl6: _('Лимит переходов отправляемого пакета IPv6.'),
-    badsum: _('Флаг изменения контрольной суммы, если поддерживается функцией.'),
-    host: _('Имя хоста, передаваемое выбранной функции.'),
-    ip_id: _('Режим обработки IP ID, если его поддерживает функция.')
 };
 const builtIn = Object.keys(hints);
 
@@ -157,51 +140,167 @@ return baseclass.extend({
 
     luaField(item, set) {
         const action = model.luaParts(item.value || '');
-        const block = E('div', { class: 'z2-builder-lua' });
+        const remembered = new Map();
+        const known = name => Object.hasOwn(luaCatalog.functions, name);
+        const block = E('div', { class: 'z2-builder-lua z2-lua-catalog' });
+        let manualMode = !known(action.fn);
         const sync = () => set(model.encodeLua(action));
-        const rebuild = () => {
-            block.replaceChildren(
-                E('label', {}, [
-                    E('span', {}, [_('Функция Lua')]),
-                    input(_('Имя функции Lua'), action.fn, value => { action.fn = value; sync(); })
-                ]),
-                ...action.args.map((arg, index) => {
-                    const v = input(_('Значение аргумента %s').format(index + 1), arg.value || '',
-                        value => { arg.value = value; sync(); });
-                    v.disabled = arg.value === undefined;
-                    const bare = E('input', { type: 'checkbox', checked: arg.value === undefined || null,
-                        change: event => {
-                            arg.value = event.target.checked ? undefined : v.value;
-                            v.disabled = event.target.checked;
-                            sync();
-                        }
-                    });
-                    const generic = _('Значение передаётся в desync.arg. Двоеточие в значении запишите как \\:.');
-                    const explanation = hint(luaHints[arg.key] || generic);
-                    return E('div', { class: 'z2-lua-arg' }, [
-                        E('label', {}, [
-                            E('span', {}, [_('Аргумент %s').format(index + 1)]),
-                            input(_('Имя аргумента %s').format(index + 1), arg.key, value => {
-                                arg.key = value;
-                                explanation.textContent = luaHints[value] || generic;
-                                sync();
-                            })
-                        ]),
-                        E('label', {}, [E('span', {}, [_('Значение')]), v]),
-                        E('label', { class: 'z2-lua-bare' }, [bare, ' ', _('Без значения')]),
-                        button('×', () => { action.args.splice(index, 1); sync(); rebuild(); },
-                            { 'aria-label': _('Удалить аргумент %s').format(index + 1) }),
-                        explanation
-                    ]);
-                }),
-                button(_('Добавить аргумент Lua'), () => {
-                    action.args.push({ key: '', value: '' });
-                    rebuild();
-                    sync();
-                })
-            );
+        const getArg = key => action.args.find(arg => arg.key === key);
+        const setArg = (key, value, present) => {
+            const index = action.args.findIndex(arg => arg.key === key);
+            if (!present) {
+                if (index >= 0) action.args.splice(index, 1);
+            } else if (index >= 0) {
+                action.args[index].value = value;
+            } else {
+                action.args.push({ key, value });
+            }
+            sync();
         };
-        rebuild();
+
+        const manualRows = (indices, selected) => [
+            ...indices.map(index => {
+                const arg = action.args[index];
+                const generic = _('Значение передаётся в desync.arg. Двоеточие в значении запишите как \\:.');
+                const helpFor = key => selected?.find(param => param.name === key)?.hint || generic;
+                const explanation = hint(helpFor(arg.key));
+                const value = input(_('Значение аргумента %s').format(index + 1), arg.value || '', text => {
+                    arg.value = text;
+                    sync();
+                });
+                value.disabled = arg.value === undefined;
+                const bare = E('input', { type: 'checkbox', checked: arg.value === undefined || null,
+                    change: event => {
+                        arg.value = event.target.checked ? undefined : value.value;
+                        value.disabled = event.target.checked;
+                        sync();
+                    }
+                });
+                return E('div', { class: 'z2-lua-arg' }, [
+                    E('label', {}, [
+                        E('span', {}, [_('Аргумент %s').format(index + 1)]),
+                        input(_('Имя аргумента %s').format(index + 1), arg.key, key => {
+                            arg.key = key;
+                            explanation.textContent = helpFor(key);
+                            sync();
+                        })
+                    ]),
+                    E('label', {}, [E('span', {}, [_('Значение')]), value]),
+                    E('label', { class: 'z2-lua-bare' }, [bare, ' ', _('Без значения')]),
+                    button('×', () => { action.args.splice(index, 1); sync(); render(true); },
+                        { 'aria-label': _('Удалить аргумент %s').format(index + 1) }),
+                    explanation
+                ]);
+            }),
+            button(_('Добавить аргумент вручную'), () => {
+                action.args.push({ key: '', value: '' });
+                sync();
+                render(true);
+            })
+        ];
+
+        const parameterField = param => {
+            const current = getArg(param.name);
+            if (param.type === 'flag') {
+                const check = E('input', { type: 'checkbox', checked: current ? true : null,
+                    'aria-label': param.name,
+                    change: event => setArg(param.name, undefined, event.target.checked)
+                });
+                return E('div', { class: 'z2-lua-param' }, [
+                    E('label', { class: 'z2-lua-param-flag' }, [check, E('code', {}, [param.name])]),
+                    hint(param.hint)
+                ]);
+            }
+            const value = input(param.name, current?.value || '', text => {
+                if (param.type === 'both') setArg(param.name, text || undefined, true);
+                else setArg(param.name, text, text !== '');
+            });
+            value.placeholder = _('Не задано');
+            if (param.type === 'both') value.disabled = !current;
+            const on = param.type === 'both' ? E('label', { class: 'z2-lua-param-flag' }, [
+                E('input', { type: 'checkbox', checked: current ? true : null,
+                    'aria-label': _('Передать %s').format(param.name),
+                    change: event => {
+                        value.disabled = !event.target.checked;
+                        setArg(param.name, value.value || undefined, event.target.checked);
+                    }
+                }),
+                E('code', {}, [param.name])
+            ]) : null;
+
+            return E('div', { class: 'z2-lua-param' }, [
+                on || E('label', {}, [E('code', {}, [param.name]), value]),
+                on ? value : '',
+                hint(param.hint)
+            ]);
+        };
+
+        const render = (openManual = false) => {
+            const options = [E('option', { value: '' }, [_('Своя функция — ручной ввод')])];
+            for (const [category, title] of Object.entries(luaCatalog.categories)) {
+                options.push(E('optgroup', { label: title }, Object.keys(luaCatalog.functions)
+                    .filter(name => luaCatalog.functions[name].category === category).sort()
+                    .map(name => E('option', { value: name }, [name]))));
+            }
+            const menu = E('select', {
+                class: 'z2-input', 'aria-label': _('Функция Lua из каталога'),
+                change: event => {
+                    const chosen = event.target.value;
+                    if (chosen && chosen !== action.fn) {
+                        remembered.set(action.fn, action.args);
+                        action.fn = chosen;
+                        action.args = remembered.get(chosen) || [];
+                        sync();
+                    }
+                    manualMode = !chosen;
+                    render();
+                }
+            }, options);
+            menu.value = manualMode ? '' : action.fn;
+            const controls = [E('label', {}, [E('span', {}, [_('Функция Lua')]), menu])];
+
+            if (manualMode) {
+                controls.push(E('label', {}, [
+                    E('span', {}, [_('Имя функции')]),
+                    input(_('Имя функции Lua'), action.fn, value => { action.fn = value; sync(); })
+                ]));
+                controls.push(hint(_('Укажите имя функции из подключённого Lua-файла. Аргументы передаются строками.')));
+                controls.push(...manualRows(action.args.map((_, index) => index)));
+            } else {
+                const meta = luaCatalog.functions[action.fn];
+                const groups = luaCatalog.groupsFor(action.fn);
+                const params = groups.flatMap(group => group.params);
+                const names = new Set(params.map(param => param.name));
+                const first = new Set();
+                const extra = action.args.flatMap((arg, index) => {
+                    if (!names.has(arg.key) || first.has(arg.key)) return [index];
+                    first.add(arg.key);
+                    return [];
+                });
+
+                controls.push(E('div', { class: 'z2-lua-catalog-description' }, [
+                    hint(meta.hint),
+                    E('a', { href: luaCatalog.manual + action.fn, target: '_blank', rel: 'noopener noreferrer' },
+                        [_('Документация v1.0.8')])
+                ]));
+                groups.forEach((group, index) => {
+                    const fields = E('div', { class: 'z2-lua-param-grid' }, group.params.map(parameterField));
+                    controls.push(index === 0 && meta.params.length ?
+                        E('section', { class: 'z2-lua-param-group' }, [E('strong', {}, [group.title]), fields]) :
+                        E('details', {
+                            class: 'z2-lua-param-group',
+                            open: group.params.some(param => getArg(param.name)) || null
+                        }, [E('summary', {}, [group.title]), fields]));
+                });
+                if (!groups.length) controls.push(hint(_('У функции нет документированных параметров.')));
+                controls.push(E('details', { class: 'z2-lua-param-group', open: openManual || !!extra.length || null },
+                    [E('summary', {}, [_('Дополнительные аргументы')]), ...manualRows(extra, params)]));
+            }
+
+            block.replaceChildren(...controls);
+        };
+
+        render();
         return block;
     },
 

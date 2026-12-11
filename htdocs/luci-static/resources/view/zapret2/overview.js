@@ -182,7 +182,7 @@ return view.extend({
         );
 
         const page = E('div', { class: 'z2-dashboard' }, [
-            E('link', { rel: 'stylesheet', href: L.resource('zapret2/overview.css') + '?v=5' }),
+            E('link', { rel: 'stylesheet', href: L.resource('zapret2/overview.css') + '?v=6' }),
             E('div', { class: 'z2-hero' }, [
                 E('div', {}, [E('h2', {}, ['Zapret2']), f('heroProfile', 'z2-hero-profile', 'p')]),
                 f('heroState', 'z2-pip', 'span')
