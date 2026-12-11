@@ -48,12 +48,85 @@ status() {
     json_dump
 }
 
+
+profile_file() {
+    sed -n 's|^NFQWS2_OPT="$(cat \(/opt/[a-zA-Z0-9._/-]*\.opt\))"$|\1|p' \
+        /opt/zapret2/config 2>/dev/null | tail -n 1
+}
+
+inspect_profile() {
+    local profile name tcp udp domains kind path real bytes rows count line
+    profile=$(profile_file)
+    json_init
+    json_add_array rules
+    if [ -n "$profile" ] && [ -f "$profile" ]; then
+        while IFS='|' read -r name tcp udp domains; do
+            [ -n "$name" ] || continue
+            json_add_object ""
+            json_add_string name "$name"
+            [ -z "$tcp" ] || json_add_string tcp "$tcp"
+            [ -z "$udp" ] || json_add_string udp "$udp"
+            [ -z "$domains" ] || json_add_string domains "$domains"
+            json_close_object
+        done <<EOF
+$(awk '
+    function emit() { if (name != "") print name "|" tcp "|" udp "|" domains; name=tcp=udp=domains="" }
+    { sub(/\r$/, ""); sub(/[ \t]+$/, ""); gsub(/[|]/, " ") }
+    /^--new$/ { emit() }
+    /^--name=/ { name=substr($0,8) }
+    /^--filter-tcp=/ { tcp=substr($0,14) }
+    /^--filter-udp=/ { udp=substr($0,14) }
+    /^--hostlist-domains=/ { domains=substr($0,20) }
+    END { emit() }
+' "$profile" | head -80)
+EOF
+    fi
+    json_close_array
+    json_add_array lists
+    if [ -n "$profile" ] && [ -f "$profile" ]; then
+        while IFS='=' read -r kind path; do
+            case "$kind" in --hostlist|--hostlist-exclude|--ipset|--ipset-exclude) ;; *) continue ;; esac
+            [ -n "$path" ] && [ -f "$path" ] || continue
+            real=$(readlink -f "$path")
+            case "$real" in /opt/zapret2*/*/lists/*|/opt/zapret2*/lists/*|/opt/zapret2*/ipset/*) ;; *) continue ;; esac
+            json_add_object ""
+            json_add_string path "$path"
+            json_add_string name "${path##*/}"
+            json_add_string kind "${kind#--}"
+            case "$real" in
+                *.gz) json_add_boolean compressed 1 ;;
+                *)
+                    bytes=$(wc -c < "$real")
+                    if [ "$bytes" -le 12288 ]; then
+                        rows=$(awk '{sub(/\r$/, ""); sub(/[[:space:]]*#.*/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if(length($0)) print}' "$real")
+                        count=$(printf '%s\n' "$rows" | awk 'NF{n++} END{print n+0}')
+                        json_add_int count "$count"
+                        json_add_array entries
+                        while IFS= read -r line; do
+                            [ -z "$line" ] || json_add_string "" "$line"
+                        done <<EOF
+$rows
+EOF
+                        json_close_array
+                    fi ;;
+            esac
+            json_close_object
+        done <<EOF
+$(sed -nE '/^--(hostlist|hostlist-exclude|ipset|ipset-exclude)=\/opt\/[A-Za-z0-9._\/-]+[[:space:]]*$/ { s/[[:space:]]+$//; p; }' "$profile" |
+    awk -F= '!seen[$2]++' | head -24)
+EOF
+    fi
+    json_close_array
+    json_dump
+}
+
 case "${1:-}" in
-    list) printf '%s\n' '{"status":{},"start":{},"stop":{},"restart":{},"enable":{},"disable":{},"check_release":{},"download":{},"apply_update":{}}' ;;
+    list) printf '%s\n' '{"status":{},"inspect":{},"start":{},"stop":{},"restart":{},"enable":{},"disable":{},"check_release":{},"download":{},"apply_update":{}}' ;;
     call)
         # rpcd sends an argument object on stdin. All methods here take zero arguments.
         case "${2:-}" in
             status) status ;;
+            inspect) inspect_profile ;;
             start|stop|restart|enable|disable)
                 [ -x "$init" ] || { respond 0 "Zapret2 service is missing."; exit; }
                 umask 077

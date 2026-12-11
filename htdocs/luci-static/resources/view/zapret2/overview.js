@@ -4,182 +4,364 @@
 'require poll';
 'require ui';
 
-const status = rpc.declare({
-    object: 'luci.zapret2',
-    method: 'status',
-    expect: { '': {} },
-    reject: true
+const call = (method) => rpc.declare({
+    object: 'luci.zapret2', method, expect: { '': {} }, reject: true
 });
+const getStatus = call('status');
+const inspect = call('inspect');
+const commands = Object.fromEntries([
+    'start', 'stop', 'restart', 'enable', 'disable',
+    'check_release', 'download', 'apply_update'
+].map(method => [method, call(method)]));
 
-function command(method) {
-    return rpc.declare({ object: 'luci.zapret2', method, expect: { '': {} }, reject: true });
-}
-
-const actions = {
-    start: command('start'),
-    stop: command('stop'),
-    restart: command('restart'),
-    enable: command('enable'),
-    disable: command('disable'),
-    check_release: command('check_release'),
-    download: command('download'),
-    apply_update: command('apply_update')
+const commandNames = {
+    start: _('Запустить'), stop: _('Остановить'), restart: _('Перезапустить'),
+    enable: _('Включить автозапуск'), disable: _('Отключить автозапуск'),
+    check_release: _('Проверить версию'), download: _('Скачать релиз'),
+    apply_update: _('Установить обновление')
 };
 
-function metric(label, node) {
-    return E('div', { class: 'z2-metric' }, [
-        E('span', { class: 'z2-label' }, [label]), node
+const backendMessages = {
+    'Operation started.': _('Операция запущена.'),
+    'Service command completed.': _('Команда выполнена.'),
+    'Service command failed. Check the system log.': _('Не удалось выполнить команду. Проверьте системный журнал.'),
+    'Another operation is in progress.': _('Дождитесь завершения текущей операции.'),
+    'Reading the official GitHub release…': _('Получаю данные релиза с GitHub…'),
+    'Could not load the GitHub release.': _('Не удалось получить данные релиза с GitHub.')
+};
+
+function releaseMessage(message) {
+    if (!message) return '';
+    if (backendMessages[message]) return backendMessages[message];
+    const ready = message.match(/^(v[\d.]+) downloaded and verified\.$/);
+    if (ready) return _('Архив %s скачан, SHA-256 совпал.').format(ready[1]);
+    const download = message.match(/^Downloading (v[\d.]+)…$/);
+    if (download) return _('Скачиваю архив %s…').format(download[1]);
+    const latest = message.match(/^Latest stable release: (v[\d.]+)\.$/);
+    if (latest) return _('Последний стабильный релиз — %s.').format(latest[1]);
+    return message;
+}
+
+function heading(title, description) {
+    return E('header', { class: 'z2-section-head' }, [
+        E('h2', {}, [title]), E('p', {}, [description])
     ]);
+}
+
+function empty(text) {
+    return E('p', { class: 'z2-empty' }, [text]);
 }
 
 return view.extend({
     load() {
-        return status();
+        return getStatus().catch(() => null);
     },
 
     render(data) {
         this.writable = L.hasViewPermission();
-        this.pending = false;
+        this.data = null;
         this.fields = {};
         this.buttons = {};
+        this.tabs = {};
+        this.panels = {};
+        this.pending = null;
+        this.detailsKey = undefined;
+        this.details = null;
+        this.detailsError = false;
+        this.currentTab = 'overview';
 
-        const field = (name, code) => {
-            this.fields[name] = E(code ? 'code' : 'span', { class: 'z2-value' });
+        const f = (name, cls, tag = 'span') => {
+            this.fields[name] = E(tag, { class: cls || '' });
             return this.fields[name];
         };
-        const button = (name, label, style) => {
+        const button = (name, style = 'secondary') => {
             this.buttons[name] = E('button', {
-                type: 'button',
-                class: 'btn cbi-button ' + (style || ''),
-                click: () => this.invoke(name)
-            }, [label]);
+                type: 'button', class: 'z2-button z2-' + style,
+                click: () => this.confirmAction(name)
+            }, [commandNames[name]]);
             return this.buttons[name];
         };
-
-        this.notice = E('p', { class: 'z2-message', role: 'status', 'aria-live': 'polite' });
-        this.operation = E('p', { class: 'z2-message', role: 'status', 'aria-live': 'polite' });
-
-        const page = E('div', { class: 'z2-page' }, [
-            E('link', { rel: 'stylesheet', href: L.resource('zapret2/overview.css') }),
-            E('h2', {}, [_('Zapret2')]),
-            E('div', { class: 'z2-metrics' }, [
-                metric(_('Служба'), field('running')),
-                metric(_('Автозапуск'), field('enabled')),
-                metric(_('WS'), field('ws')),
-                metric(_('Версия'), field('version'))
-            ]),
-            E('section', { class: 'cbi-section z2-panel' }, [
-                E('h3', {}, [_('Управление службой')]),
-                E('p', { class: 'z2-profile' }, [_('Активный профиль'), ' ', field('profile', true)]),
-                E('div', { class: 'z2-actions' }, [
-                    button('start', _('Запустить'), 'cbi-button-action'),
-                    button('restart', _('Перезапустить')),
-                    button('stop', _('Остановить'), 'cbi-button-negative')
-                ]),
-                E('div', { class: 'z2-actions' }, [
-                    button('enable', _('Включить автозапуск')),
-                    button('disable', _('Отключить автозапуск'))
-                ]),
-                this.notice
-            ]),
-            E('section', { class: 'cbi-section z2-panel' }, [
-                E('h3', {}, [_('Релизы и обновления')]),
-                E('div', { class: 'z2-metrics' }, [
-                    metric(_('Последний релиз'), field('latest')),
-                    metric(_('Скачанный архив'), field('downloaded'))
-                ]),
-                E('p', {}, [_('Обновляется nfqws2. Профиль, Lua и списки остаются на роутере.')]),
-                E('div', { class: 'z2-actions' }, [
-                    button('check_release', _('Проверить версию')),
-                    button('download', _('Скачать релиз')),
-                    button('apply_update', _('Установить обновление'), 'cbi-button-action')
-                ]),
-                this.operation
-            ])
+        const linkButton = (text, tab) => E('button', {
+            type: 'button', class: 'z2-textbutton', click: () => this.openTab(tab)
+        }, [text]);
+        const card = (label, node, footer) => E('article', { class: 'z2-card z2-stat' }, [
+            E('span', { class: 'z2-caption' }, [label]), node, footer || ''
         ]);
 
+        const labels = {
+            overview: _('Обзор'), profile: _('Активный профиль'),
+            lists: _('Списки'), updates: _('Обновления')
+        };
+        for (const [id, label] of Object.entries(labels)) {
+            this.tabs[id] = E('button', {
+                type: 'button', class: 'z2-tab', 'aria-controls': 'z2-panel-' + id,
+                click: () => this.openTab(id)
+            }, [label]);
+            this.panels[id] = E('section', { id: 'z2-panel-' + id, class: 'z2-panel' });
+        }
+
+        this.panels.overview.append(
+            E('div', { class: 'z2-stats' }, [
+                card(_('Автозапуск'), f('boot', 'z2-value'), _('При загрузке роутера')),
+                card(_('YouTube WS'), f('ws', 'z2-value'), linkButton(_('Посмотреть профиль'), 'profile')),
+                card(_('Версия nfqws2'), f('version', 'z2-value'), linkButton(_('Открыть обновления'), 'updates'))
+            ]),
+            E('div', { class: 'z2-grid' }, [
+                E('article', { class: 'z2-card' }, [
+                    heading(_('Управление службой'), _('Команды выполняются сразу.')),
+                    E('div', { class: 'z2-actions' }, [
+                        button('start', 'primary'), button('restart'), button('stop', 'danger')
+                    ]),
+                    E('div', { class: 'z2-separator' }),
+                    E('div', { class: 'z2-actions' }, [button('enable'), button('disable')])
+                ]),
+                E('article', { class: 'z2-card' }, [
+                    heading(_('Активная конфигурация'), _('Профиль, с которым запущен Zapret2.')),
+                    f('activeFile', 'z2-path', 'code'),
+                    E('div', { class: 'z2-actions' }, [
+                        linkButton(_('Правила профиля'), 'profile'),
+                        linkButton(_('Домены и IP'), 'lists')
+                    ])
+                ])
+            ])
+        );
+
+        this.panels.profile.append(
+            E('article', { class: 'z2-card' }, [
+                heading(_('Правила обработки'), _('Порядок профилей и их фильтры TCP и UDP.')),
+                f('profileFile', 'z2-path', 'code'),
+                f('rules', 'z2-rule-list', 'div')
+            ])
+        );
+
+        const search = E('input', {
+            type: 'search', class: 'z2-input', placeholder: _('Домен или IP'),
+            'aria-label': _('Поиск по выбранному списку'),
+            input: () => this.renderSelectedList()
+        });
+        this.listSearch = search;
+        this.panels.lists.append(
+            E('article', { class: 'z2-card' }, [
+                heading(_('Домены и IP'), _('Файлы из активного профиля. Выберите список для просмотра и поиска.')),
+                E('div', { class: 'z2-list-layout' }, [
+                    f('listNav', 'z2-list-nav', 'div'),
+                    E('div', { class: 'z2-list-body' }, [
+                        f('selectedList', 'z2-selected', 'h3'), f('listPath', 'z2-path', 'code'),
+                        search, f('listSummary', 'z2-caption', 'p'), f('listContents', 'z2-entries', 'pre')
+                    ])
+                ])
+            ])
+        );
+
+        this.panels.updates.append(
+            E('article', { class: 'z2-card' }, [
+                heading(_('Обновление Zapret2'), _('Архив скачивается на роутер. Установка запускается отдельной командой.')),
+                E('ol', { class: 'z2-steps' }, [
+                    E('li', {}, [E('h3', {}, [_('Последний релиз')]), f('latest', 'z2-value'), button('check_release')]),
+                    E('li', {}, [E('h3', {}, [_('Скачанный архив')]), f('downloaded', 'z2-value'), button('download', 'primary')]),
+                    E('li', {}, [E('h3', {}, [_('Установленная версия')]), f('installed', 'z2-value'), button('apply_update')])
+                ]),
+                f('releaseResult', 'z2-release-result', 'p')
+            ])
+        );
+
+        const page = E('div', { class: 'z2-dashboard' }, [
+            E('link', { rel: 'stylesheet', href: L.resource('zapret2/overview.css') + '?v=2' }),
+            E('header', { class: 'z2-hero' }, [
+                E('div', {}, [E('h2', {}, ['Zapret2']), f('heroProfile', 'z2-hero-profile', 'p')]),
+                f('heroState', 'z2-pip', 'span')
+            ]),
+            E('nav', { class: 'z2-tabs', 'aria-label': _('Разделы Zapret2') }, Object.values(this.tabs)),
+            f('notice', 'z2-notice', 'p'),
+            ...Object.values(this.panels)
+        ]);
+        this.fields.notice.setAttribute('role', 'status');
+        this.fields.releaseResult.setAttribute('role', 'status');
+        this.openTab('overview');
         this.showStatus(data);
-        poll.add(() => this.refresh(), 3);
+        poll.add(() => this.refreshStatus(), 3);
         return page;
+    },
+
+    openTab(id) {
+        this.currentTab = id;
+        for (const name of Object.keys(this.panels)) {
+            this.panels[name].hidden = id !== name;
+            if (id === name) this.tabs[name].setAttribute('aria-current', 'page');
+            else this.tabs[name].removeAttribute('aria-current');
+        }
+        if (id === 'profile' || id === 'lists') this.loadDetails();
     },
 
     showStatus(data) {
         const f = this.fields;
         this.data = data;
-        f.running.textContent = !data.installed ? _('Не установлена') :
-            (data.running ? _('Работает') : _('Остановлена'));
-        f.running.dataset.state = data.running ? 'on' : 'off';
-        f.enabled.textContent = data.enabled ? _('Включён') : _('Выключен');
-        f.ws.textContent = data.ws == null ? _('Не определён') :
-            (data.ws ? _('Включён') : _('Выключен'));
-        f.version.textContent = data.version || '—';
-        f.profile.textContent = data.profile || _('Из файла конфигурации');
-        f.latest.textContent = data.latest || '—';
-        f.downloaded.textContent = data.downloaded || '—';
-        this.operation.textContent = data.busy ? (data.result || _('Операция выполняется…')) :
-            (data.result || _('Сведения об обновлениях появятся здесь.'));
+        const installed = data?.installed;
+        const running = data?.running;
+        const profile = data?.profile || '';
+        const version = (data?.version || '').match(/\bv\d+\.\d+\.\d+\b/)?.[0] || '—';
+        f.heroState.textContent = !data ? _('Нет связи') : !installed ? _('Не установлена') :
+            running ? _('Работает') : _('Остановлена');
+        f.heroState.dataset.state = running ? 'on' : 'off';
+        f.heroProfile.textContent = profile ? profile.split('/').pop() : _('Управление службой OpenWrt');
+        f.boot.textContent = !data ? '—' : data.enabled ? _('Включён') : _('Выключен');
+        f.ws.textContent = data?.ws == null ? '—' : data.ws ? _('Включён') : _('Выключен');
+        f.version.textContent = version;
+        f.installed.textContent = version;
+        f.version.title = data?.version || '';
+        f.activeFile.textContent = profile || _('Определяется конфигурацией');
+        f.profileFile.textContent = profile || _('Отдельный файл не определён');
+        f.latest.textContent = data?.latest || '—';
+        f.downloaded.textContent = data?.downloaded || '—';
+        const currentArchive = data?.downloaded && data.downloaded === version;
+        f.releaseResult.textContent = data?.busy ? releaseMessage(data.result) || _('Операция выполняется…') :
+            [releaseMessage(data?.result), currentArchive ? _('Скачанная версия уже установлена.') : ''].filter(Boolean).join(' ');
+        if (!data) this.notify(_('Не удалось получить состояние Zapret2.'), 'error');
+        else if (this.noticeOffline) this.notify('', '');
+        this.noticeOffline = !data;
         this.updateButtons();
+        if (data && (this.currentTab === 'profile' || this.currentTab === 'lists')) this.loadDetails();
     },
 
     updateButtons() {
         const data = this.data;
-        const blocked = !this.writable || this.pending || data.busy;
-        const current = (data.version || '').match(/\bv\d+\.\d+\.\d+\b/);
+        const current = this.fields.installed.textContent;
+        const locked = !data || !this.writable || !!this.pending || !!data.busy;
         const available = {
-            start: data.installed && !data.running,
-            stop: data.running,
-            restart: data.running,
-            enable: data.installed && !data.enabled,
-            disable: data.enabled,
-            check_release: true,
-            download: true,
-            apply_update: data.running && data.downloaded && (!current || data.downloaded !== current[0])
+            start: data?.installed && !data.running, stop: data?.running, restart: data?.running,
+            enable: data?.installed && !data.enabled, disable: data?.enabled,
+            check_release: true, download: true,
+            apply_update: data?.running && data.downloaded && data.downloaded !== current
         };
-        Object.keys(this.buttons).forEach(name => {
-            this.buttons[name].disabled = blocked || !available[name];
-        });
-    },
-
-    refresh() {
-        return status().then(data => this.showStatus(data)).catch(() => {
-            this.notice.textContent = _('Не удалось обновить состояние службы.');
-        });
-    },
-
-    invoke(name) {
-        if (this.buttons[name].disabled)
-            return Promise.resolve();
-
-        if (name === 'apply_update') {
-            ui.showModal(_('Установка обновления'), [
-                E('p', {}, [_('Служба будет кратковременно перезапущена. Если запуск не удастся, приложение восстановит предыдущий бинарный файл.')]),
-                E('div', { class: 'right' }, [
-                    E('button', { type: 'button', class: 'btn', click: ui.hideModal }, [_('Отмена')]),
-                    ' ',
-                    E('button', { type: 'button', class: 'btn cbi-button cbi-button-action',
-                        click: () => { ui.hideModal(); return this.run(name); }
-                    }, [_('Установить')])
-                ])
-            ]);
-            return Promise.resolve();
+        for (const [name, button] of Object.entries(this.buttons)) {
+            button.disabled = locked || !available[name];
+            button.hidden = name === 'enable' ? !!data?.enabled : name === 'disable' ? !data?.enabled : false;
         }
-        return this.run(name);
+    },
+
+    refreshStatus() {
+        return getStatus().then(data => this.showStatus(data)).catch(() => this.showStatus(null));
+    },
+
+    notify(message, type) {
+        this.fields.notice.textContent = message;
+        this.fields.notice.dataset.type = type;
+        this.fields.notice.hidden = !message;
+    },
+
+    confirmAction(name) {
+        const messages = {
+            stop: _('Обработка трафика приостановится до следующего запуска службы.'),
+            apply_update: _('Для установки служба кратковременно перезапустится. Если запуск завершится ошибкой, будет восстановлен предыдущий бинарный файл.')
+        };
+        if (!messages[name]) return this.run(name);
+        ui.showModal(commandNames[name], [
+            E('p', {}, [messages[name]]),
+            E('div', { class: 'right' }, [
+                E('button', { type: 'button', class: 'btn', click: () => ui.hideModal() }, [_('Отмена')]),
+                ' ',
+                E('button', { type: 'button', class: 'btn cbi-button cbi-button-action',
+                    click: () => { ui.hideModal(); return this.run(name); }
+                }, [commandNames[name]])
+            ])
+        ]);
+        return undefined;
     },
 
     run(name) {
-        if (this.pending || this.buttons[name].disabled)
-            return Promise.resolve();
-
-        this.pending = true;
+        if (this.pending || this.buttons[name].disabled) return Promise.resolve();
+        this.pending = name;
+        this.notify(_('Выполняю команду…'), '');
         this.updateButtons();
-        return actions[name]().then(result => {
-            this.notice.textContent = result.message || (result.ok ? _('Готово') : _('Команда не выполнена'));
+        return commands[name]().then(result => {
+            this.notify(releaseMessage(result.message) || _('Команда завершена.'), result.ok ? 'ok' : 'error');
         }).catch(() => {
-            this.notice.textContent = _('Вызов не выполнен. Проверьте права доступа и подключение к роутеру.');
-        }).then(() => this.refresh()).finally(() => {
-            this.pending = false;
+            this.notify(_('Команда не выполнена. Проверьте соединение и права доступа.'), 'error');
+        }).then(() => this.refreshStatus()).finally(() => {
+            this.pending = null;
             this.updateButtons();
         });
+    },
+
+    loadDetails(force) {
+        if (!this.data) return;
+        const key = this.data.profile || '';
+        if (!force && this.detailsKey === key) return;
+        this.detailsKey = key;
+        this.details = null;
+        this.detailsError = false;
+        this.renderDetails();
+        return inspect().then(data => {
+            if (this.detailsKey !== key) return;
+            this.details = data;
+            this.renderDetails();
+        }).catch(() => {
+            if (this.detailsKey !== key) return;
+            this.detailsError = true;
+            this.renderDetails();
+        });
+    },
+
+    renderDetails() {
+        const f = this.fields;
+        const data = this.details;
+        if (!data) {
+            const message = this.detailsError ? _('Не удалось прочитать профиль.') : _('Загрузка…');
+            f.rules.replaceChildren(empty(message));
+            f.listNav.replaceChildren(empty(message));
+            if (this.detailsError) {
+                f.rules.append(E('button', { type: 'button', class: 'z2-textbutton',
+                    click: () => this.loadDetails(true) }, [_('Повторить')]));
+                f.listNav.append(E('button', { type: 'button', class: 'z2-textbutton',
+                    click: () => this.loadDetails(true) }, [_('Повторить')]));
+            }
+            this.renderSelectedList();
+            return;
+        }
+        const rules = data.rules || [];
+        f.rules.replaceChildren(...(rules.length ? rules.map((rule, index) =>
+            E('article', { class: 'z2-rule' }, [
+                E('span', { class: 'z2-rule-index' }, [String(index + 1)]),
+                E('strong', {}, [rule.name]),
+                E('div', { class: 'z2-tags' }, [
+                    rule.tcp ? E('code', {}, ['TCP ', rule.tcp]) : '',
+                    rule.udp ? E('code', {}, ['UDP ', rule.udp]) : '',
+                    rule.domains ? E('code', {}, [rule.domains]) : ''
+                ])
+            ])
+        ) : [empty(_('Нет доступных правил в отдельном файле профиля.'))]));
+        const lists = data.lists || [];
+        if (!lists.some(list => list.path === this.selectedPath)) this.selectedPath = lists[0]?.path;
+        f.listNav.replaceChildren(...(lists.length ? lists.map(list =>
+            E('button', {
+                type: 'button', class: 'z2-list-choice',
+                'aria-pressed': String(this.selectedPath === list.path),
+                click: () => {
+                    this.selectedPath = list.path;
+                    this.listSearch.value = '';
+                    this.renderDetails();
+                }
+            }, [E('strong', {}, [list.name]), E('span', {}, [
+                list.compressed ? _('Архив') : list.entries ? _('%s записей').format(list.count) : _('Только сведения')
+            ])])
+        ) : [empty(_('В профиле нет внешних списков.'))]));
+        this.renderSelectedList();
+    },
+
+    renderSelectedList() {
+        const f = this.fields;
+        const list = (this.details?.lists || []).find(item => item.path === this.selectedPath);
+        this.listSearch.disabled = !list?.entries;
+        f.selectedList.textContent = list?.name || '';
+        f.listPath.textContent = list?.path || '';
+        const query = this.listSearch.value.trim().toLowerCase();
+        const matches = list?.entries?.filter(line => line.toLowerCase().includes(query)) || [];
+        f.listSummary.textContent = !list ? '' : list.entries ?
+            _('Показано %s из %s').format(matches.length, list.count) :
+            list.compressed ? _('Сжатый список. Содержимое не загружается в панель.') :
+            _('Список не читается или превышает предел просмотра.');
+        f.listContents.hidden = !list?.entries;
+        f.listContents.textContent = matches.join('\n') || _('Совпадений нет.');
     },
 
     handleSaveApply: null,
