@@ -388,7 +388,7 @@ worker() {
         validate_options "$revision/strategy.opt" || fail 'Проверка nfqws2 завершилась ошибкой.'
         if [ "$action" = validate ]; then
             report success 'Проверка пройдена. Активная стратегия не менялась.'
-            return 0
+            exit 0
         fi
         restore="$config"
     fi
@@ -419,6 +419,7 @@ worker() {
     keep=1
     rm -f "$job/next-config"
     report success "Изменения применены. Резервная копия: $backup"
+    exit $?
 }
 
 case "${1:-}" in

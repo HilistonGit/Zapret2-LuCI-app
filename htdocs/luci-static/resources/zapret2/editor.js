@@ -31,7 +31,7 @@ function badge(text, key) {
 function coloredLine(line) {
     const m = line.trim().match(/^(--[\w-]+)(?:=(.*))?$/);
     if (!m) return E('span', { class: 'z2-preview-comment' }, [line]);
-    const [_, flag, value] = m;
+    const [, flag, value] = m;
     const tokens = value == null ? [] : flag === '--lua-desync' ? value.split(':') : [value];
     if (flag === '--new') return E('strong', { class: 'z2-preview-boundary' }, [_('Новое правило')]);
     return [badge(flag, flag), ...tokens.map((part, i) => {
