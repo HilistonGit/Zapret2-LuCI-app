@@ -33,6 +33,23 @@ function stepInfo(line) {
     return { type, title: quick[item.name] || '--' + item.name, value: item.value };
 }
 
+function cable(order, active) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 38 40');
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.setAttribute('aria-hidden', 'true');
+    const start = order % 2 === 0 ? 7 : 31;
+    const end = 38 - start;
+    const line = document.createElementNS(svg.namespaceURI, 'path');
+    line.setAttribute('d', 'M' + start + ',0 C' + start + ',22 ' + end + ',16 ' + end + ',33');
+    const arrow = document.createElementNS(svg.namespaceURI, 'path');
+    arrow.setAttribute('d', 'M' + (end - 3) + ',32 L' + end + ',39 L' + (end + 3) + ',32 Z');
+    arrow.setAttribute('class', 'z2-graph-arrow');
+    svg.append(line, arrow);
+    if (active) svg.classList.add('z2-graph-wire-active');
+    return svg;
+}
+
 return baseclass.extend({
     create(builder) {
         this.builder = builder;
@@ -44,6 +61,7 @@ return baseclass.extend({
     reset() {
         this.rule = undefined;
         this.node = null;
+        this.clearDrag();
     },
 
     selectedItems() {
@@ -58,22 +76,30 @@ return baseclass.extend({
             return;
         }
         if (this.rule === undefined || this.rule >= doc.rules.length) {
-            const working = doc.rules.findIndex(rule => !this.isTemplate(rule));
-            this.rule = working >= 0 ? working : doc.rules.length ? 0 : -1;
+            const first = doc.rules.findIndex(rule => !this.isTemplate(rule));
+            this.rule = first >= 0 ? first : doc.rules.length ? 0 : -1;
             this.node = null;
         }
+        const items = this.selectedItems();
+        if (this.node !== null && this.node >= items.length) this.node = null;
+        const old = [...this.root.querySelectorAll('.z2-graph-chain')].map(chain => chain.scrollTop);
         this.root.replaceChildren(
             E('div', { class: 'z2-flow-lead' }, [
                 E('div', {}, [
                     E('h3', {}, [_('Маршрут обработки')]),
-                    E('p', {}, [_('Выберите правило слева. Шаги выполняются сверху вниз.')])
+                    E('p', {}, [_('Перетаскивайте узлы за ⠿. Стрелки показывают порядок сверху вниз.')])
                 ]),
                 control(_('Добавить правило'), () => this.addRule(), 'z2-primary')
             ]),
-            E('div', { class: 'z2-flow-layout' }, [
-                this.navigator(doc), this.canvas(doc)
+            E('div', { class: 'z2-graph-board' }, [
+                this.ruleLane(doc),
+                this.stepLane(items)
             ])
         );
+        this.root.querySelectorAll('.z2-graph-chain').forEach((chain, index) => {
+            chain.scrollTop = index === 1 && this.resetStepScroll ? 0 : old[index] || 0;
+        });
+        this.resetStepScroll = false;
     },
 
     isTemplate(rule) {
@@ -83,120 +109,209 @@ return baseclass.extend({
     selectRule(index) {
         this.rule = index;
         this.node = null;
+        this.resetStepScroll = true;
         this.render();
     },
 
-    navigator(doc) {
-        const list = E('nav', { class: 'z2-flow-nav', 'aria-label': _('Маршрут правил') }, [
-            E('span', { class: 'z2-caption' }, [_('Порядок выбора')]),
-            this.navButton(-1, '↳', _('Инициализация'), _('Lua и общие параметры'), 'global'),
-            ...doc.rules.map((rule, index) => this.navButton(index, String(index + 1),
-                this.builder.ruleName(rule, index), this.isTemplate(rule) ? _('Шаблон') :
-                    _('Фильтры и действия'), this.isTemplate(rule) ? 'template' : 'rule'))
+    ruleLane(doc) {
+        const entries = [{
+            index: -1, title: _('Инициализация'), type: 'global',
+            label: _('Запуск'), value: _('Lua и общие параметры')
+        }, ...doc.rules.map((rule, index) => {
+            const template = this.isTemplate(rule);
+            return {
+                index, title: this.builder.ruleName(rule, index), type: template ? 'template' : 'rule',
+                label: template ? _('Шаблон') : _('Профиль')
+            };
+        })];
+        return E('section', { class: 'z2-graph-lane' }, [
+            E('div', { class: 'z2-graph-lane-head' }, [
+                E('h4', {}, [_('Приоритет правил')]),
+                E('small', {}, [_('Выбор первого подходящего профиля')])
+            ]),
+            this.chain('rule', _('Узлы правил'), entries, this.rule, index => this.selectRule(index))
         ]);
-        if (!doc.rules.length) list.append(E('small', { class: 'z2-caption' }, [_('В черновике пока нет правил.')]));
-        return list;
     },
 
-    navButton(index, number, name, note, type) {
-        return E('button', { type: 'button', class: 'z2-flow-nav-button', 'data-kind': type,
-            'aria-current': this.rule === index ? 'step' : null,
-            click: () => this.selectRule(index) }, [
-            E('span', { class: 'z2-flow-nav-number', 'aria-hidden': 'true' }, [number]),
-            E('span', { class: 'z2-flow-nav-label' }, [E('strong', {}, [name]), E('small', {}, [note])])
-        ]);
-    },
-
-    canvas(doc) {
+    stepLane(items) {
         const global = this.rule === -1;
-        const rule = doc.rules[this.rule];
-        const items = this.selectedItems() || [];
-        if (this.node !== null && this.node >= items.length) this.node = null;
+        const title = global ? _('Инициализация') : this.builder.ruleName(this.builder.doc.rules[this.rule], this.rule);
         const options = global ? startOptions : ruleOptions;
         const select = E('select', { class: 'z2-input', 'aria-label': _('Тип нового шага') },
             options.map(name => E('option', { value: name }, [quick[name]])));
-        const activeSteps = items.map((line, index) => ({ line, index })).filter(item => item.line.trim());
-        const nodes = E('ol', { class: 'z2-flow-chain' }, activeSteps.map(({ line, index }, order) =>
-            this.step(line, index, order + 1, items)));
-        if (!activeSteps.length) nodes.append(E('li', { class: 'z2-empty' }, [_('Добавьте первый шаг.')]));
-
-        return E('section', { class: 'z2-flow-canvas' }, [
-            E('div', { class: 'z2-flow-canvas-head' }, [
-                E('div', {}, [
-                    E('span', { class: 'z2-caption' }, [global ? _('Старт') : this.isTemplate(rule) ? _('Шаблон') : _('Правило %s').format(this.rule + 1)]),
-                    E('h3', {}, [global ? _('Инициализация') : this.builder.ruleName(rule, this.rule)])
-                ]),
-                global ? '' : E('div', { class: 'z2-flow-rule-actions' }, [
-                    control('↑', () => this.moveRule(-1), '', {
-                        disabled: this.rule === 0 || null, 'aria-label': _('Поднять правило')
-                    }),
-                    control('↓', () => this.moveRule(1), '', {
-                        disabled: this.rule === doc.rules.length - 1 || null, 'aria-label': _('Опустить правило')
-                    }),
-                    control(_('Удалить'), () => {
-                        doc.rules.splice(this.rule, 1);
-                        this.rule = Math.min(this.rule, doc.rules.length - 1);
-                        this.node = null;
+        const entries = items.flatMap((line, index) => line.trim() ? [{ index, ...stepInfo(line) }] : []);
+        return E('section', { class: 'z2-graph-lane' }, [
+            E('div', { class: 'z2-graph-lane-head' }, [
+                E('h4', {}, [title]),
+                E('small', {}, [_('Шаги выбранного узла')])
+            ]),
+            this.chain('step', _('Узлы шагов'), entries, this.node, index => {
+                this.node = this.node === index ? null : index;
+                this.render();
+                this.root.querySelector('.z2-graph-node[data-lane="step"][data-index="' + index + '"] button').focus();
+            }),
+            E('div', { class: 'z2-graph-tools' }, [
+                E('div', { class: 'z2-graph-add' }, [select,
+                    control(_('Добавить шаг'), () => {
+                        items.push('--' + select.value + '=');
+                        this.node = items.length - 1;
                         this.builder.commit(true);
-                    }, '', { 'aria-label': _('Удалить выбранное правило') })
-                ])
-            ]),
-            nodes,
-            E('div', { class: 'z2-flow-add' }, [select,
-                control(_('Добавить шаг'), () => {
-                    items.push('--' + select.value + '=');
-                    this.node = items.length - 1;
-                    this.builder.commit(true);
-                }, 'z2-primary')
-            ]),
-            E('small', { class: 'z2-caption' }, [_('Дополнительные параметры доступны в продвинутом режиме.')])
+                        const chain = this.root.querySelector('[data-chain="step"]');
+                        chain.scrollTop = chain.scrollHeight;
+                    }, 'z2-primary')
+                ]),
+                this.inspector(items)
+            ])
         ]);
     },
 
-    step(line, index, number, items) {
-        const info = stepInfo(line);
-        const editing = this.node === index;
-        const toggle = E('button', {
-            type: 'button', class: 'z2-flow-node-button', 'aria-expanded': String(editing),
-            click: () => { this.node = editing ? null : index; this.render(); }
-        }, [
-            E('span', { class: 'z2-flow-node-number', 'aria-hidden': 'true' }, [String(number)]),
-            E('span', { class: 'z2-flow-node-label' }, [
-                E('small', {}, [kinds[info.type]]),
-                E('strong', {}, [info.title]),
-                info.value ? E('code', {}, [info.value]) : ''
-            ]),
-            E('span', { class: 'z2-flow-node-chevron', 'aria-hidden': 'true' }, [editing ? '−' : '+'])
+    chain(lane, label, entries, selected, select) {
+        const children = entries.map((item, order) => {
+            const next = entries[order + 1];
+            const active = selected === item.index;
+            const connected = next?.index === selected || active;
+            const canDrag = item.index >= 0;
+            const number = lane === 'rule' ? (canDrag ? item.index + 1 : '↳') : order + 1;
+            const node = E('div', {
+                class: 'z2-graph-node', 'data-kind': item.type, 'data-lane': lane,
+                'data-index': item.index, 'data-selected': String(active)
+            }, [
+                order > 0 ? E('span', { class: 'z2-graph-port z2-graph-in', 'aria-hidden': 'true' }) : '',
+                E('div', { class: 'z2-graph-card' }, [
+                    canDrag ? this.handle(lane, item.index, item.title) : '',
+                    E('button', { type: 'button', class: 'z2-graph-select', 'aria-pressed': String(active),
+                        click: () => select(item.index)
+                    }, [
+                        E('small', {}, [String(number) + ' · ' + (item.label || kinds[item.type])]),
+                        E('strong', {}, [item.title]),
+                        item.value ? E('code', {}, [item.value]) : ''
+                    ])
+                ]),
+                next ? E('span', { class: 'z2-graph-port z2-graph-out', 'aria-hidden': 'true' }) : ''
+            ]);
+            if (canDrag) this.dropZone(node, lane, event => {
+                const rect = node.getBoundingClientRect();
+                return item.index + Number(event.clientY > rect.top + rect.height / 2);
+            });
+            const gap = next ? E('div', { class: 'z2-graph-wire', 'aria-hidden': 'true' }, [cable(order, connected)]) : null;
+            if (gap) this.dropZone(gap, lane, () => next.index);
+            return E('li', {
+                class: 'z2-graph-position', 'data-offset': order % 2 === 0 ? 'left' : 'right'
+            }, [node, gap || '']);
+        });
+        if (!entries.length) children.push(E('li', { class: 'z2-graph-empty' }, [_('Добавьте первый шаг.')]));
+        return E('ol', { class: 'z2-graph-chain', 'data-chain': lane, 'aria-label': label }, children);
+    },
+
+    handle(lane, index, title) {
+        const handle = E('span', {
+            class: 'z2-graph-grip', draggable: 'true', 'aria-hidden': 'true',
+            title: _('Перетащить: %s').format(title)
+        }, ['⠿']);
+        handle.addEventListener('dragstart', event => {
+            this.drag = { lane, index };
+            this.root.dataset.dragLane = lane;
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData('text/plain', title);
+            event.dataTransfer.setDragImage(handle.closest('.z2-graph-card'), 18, 18);
+        });
+        handle.addEventListener('dragend', () => this.clearDrag());
+        return handle;
+    },
+
+    dropZone(zone, lane, slot) {
+        zone.addEventListener('dragover', event => {
+            if (this.drag?.lane !== lane) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            if (this.hover && this.hover !== zone) delete this.hover.dataset.drop;
+            this.hover = zone;
+            zone.dataset.drop = zone.classList.contains('z2-graph-wire') ? 'link' :
+                slot(event) === Number(zone.dataset.index) ? 'before' : 'after';
+        });
+        zone.addEventListener('dragleave', event => {
+            if (event.relatedTarget instanceof Node && zone.contains(event.relatedTarget)) return;
+            delete zone.dataset.drop;
+            if (this.hover === zone) this.hover = null;
+        });
+        zone.addEventListener('drop', event => {
+            if (this.drag?.lane !== lane) return;
+            event.preventDefault();
+            const from = this.drag.index;
+            const before = slot(event);
+            this.clearDrag();
+            this.reorder(lane, from, before);
+        });
+    },
+
+    clearDrag() {
+        if (this.hover) delete this.hover.dataset.drop;
+        if (this.root) delete this.root.dataset.dragLane;
+        this.hover = this.drag = null;
+    },
+
+    reorder(lane, from, before) {
+        const rules = lane === 'rule';
+        const items = rules ? this.builder.doc.rules : this.selectedItems();
+        const to = before > from ? before - 1 : before;
+        if (from === to || from < 0 || from >= items.length || to < 0 || to >= items.length) return;
+        items.splice(to, 0, items.splice(from, 1)[0]);
+        if (rules) {
+            if (this.rule !== from) this.node = null;
+            this.rule = to;
+        } else {
+            this.node = to;
+        }
+        this.builder.commit(true);
+    },
+
+    inspector(items) {
+        const actions = this.rule < 0 ? null : E('div', { class: 'z2-builder-reorder z2-graph-profile-actions' }, [
+            control('↑', () => this.moveRule(-1), '', { disabled: this.rule === 0 || null, 'aria-label': _('Поднять правило') }),
+            control('↓', () => this.moveRule(1), '', {
+                disabled: this.rule === this.builder.doc.rules.length - 1 || null, 'aria-label': _('Опустить правило')
+            }),
+            control(_('Удалить правило'), () => {
+                const rules = this.builder.doc.rules;
+                rules.splice(this.rule, 1);
+                this.rule = Math.min(this.rule, rules.length - 1);
+                this.node = null;
+                this.builder.commit(true);
+            }, '', { 'aria-label': _('Удалить выбранное правило') })
         ]);
-        const children = [toggle];
-        if (editing) {
-            const update = () => {
-                const fresh = stepInfo(items[index]);
-                toggle.querySelector('strong').textContent = fresh.title;
-                let value = toggle.querySelector('code');
+        if (this.node === null) return E('div', { class: 'z2-graph-inspector' }, [
+            E('small', {}, [_('Выберите узел, чтобы открыть его параметры.')]), actions || ''
+        ]);
+        const index = this.node;
+        const card = () => this.root.querySelector('.z2-graph-node[data-lane="step"][data-index="' + index + '"]');
+        const row = this.builder.row(items, index, {
+            changed: () => {
+                const node = card();
+                const info = stepInfo(items[index]);
+                node.querySelector('strong').textContent = info.title;
+                let value = node.querySelector('code');
                 if (!value) {
                     value = E('code');
-                    toggle.querySelector('.z2-flow-node-label').append(value);
+                    node.querySelector('.z2-graph-select').append(value);
                 }
-                value.textContent = fresh.value || '';
-                value.hidden = !fresh.value;
-            };
-            const row = this.builder.row(items, index, {
-                changed: update,
-                move: by => {
-                    if (index + by < 0 || index + by >= items.length) return;
-                    this.node = index + by;
-                    this.builder.move(items, index, by);
-                },
-                remove: () => {
-                    items.splice(index, 1);
-                    this.node = null;
-                    this.builder.commit(true);
-                }
-            });
-            if (row) children.push(E('ol', { class: 'z2-builder-rows z2-flow-inspector' }, [row]));
-        }
-        return E('li', { class: 'z2-flow-node', 'data-kind': info.type }, children);
+                value.textContent = info.value || '';
+                value.hidden = !info.value;
+            },
+            move: by => {
+                if (index + by < 0 || index + by >= items.length) return;
+                this.node = index + by;
+                this.builder.move(items, index, by);
+            },
+            remove: () => {
+                items.splice(index, 1);
+                this.node = null;
+                this.builder.commit(true);
+            }
+        });
+        return E('div', { class: 'z2-graph-inspector' }, [
+            E('span', { class: 'z2-caption' }, [_('Параметры шага')]),
+            row ? E('ol', { class: 'z2-builder-rows' }, [row]) : '', actions || ''
+        ]);
     },
 
     addRule() {
@@ -207,15 +322,13 @@ return baseclass.extend({
         this.rule = rules.length;
         rules.push({ marker: null, lines: ['--name=rule-' + number] });
         this.node = null;
+        this.resetStepScroll = true;
         this.builder.commit(true);
+        const chain = this.root.querySelector('[data-chain="rule"]');
+        chain.scrollTop = chain.scrollHeight;
     },
 
     moveRule(by) {
-        const previous = this.rule;
-        const next = previous + by;
-        const rules = this.builder.doc.rules;
-        if (next < 0 || next >= rules.length) return;
-        this.rule = next;
-        this.builder.move(rules, previous, by);
+        this.reorder('rule', this.rule, this.rule + (by > 0 ? 2 : -1));
     }
 });
