@@ -422,11 +422,19 @@ worker() {
     exit $?
 }
 
+
+parameter_help() {
+    json_init
+    json_add_string help "$("$binary" --help 2>&1 | head -c 26000)"
+    json_dump
+}
+
 case "${1:-}" in
-    list) printf '%s\n' '{"catalog":{},"get_draft":{"id":"","source":""},"get_list":{"path":""},"save_draft":{"id":"","raw":"","lua":"","service":""},"validate":{"id":""},"activate":{"id":""},"apply_list":{"path":"","text":"","revision":""}}' ;;
+    list) printf '%s\n' '{"parameter_help":{},"catalog":{},"get_draft":{"id":"","source":""},"get_list":{"path":""},"save_draft":{"id":"","raw":"","lua":"","service":""},"validate":{"id":""},"activate":{"id":""},"apply_list":{"path":"","text":"","revision":""}}' ;;
     call)
         case "${2:-}" in
             catalog) catalog ;;
+            parameter_help) parameter_help ;;
             get_draft|get_list|save_draft|validate|activate|apply_list)
                 load_request || { reply 0 'Некорректный запрос.'; exit; }
                 case "$2" in

@@ -1,0 +1,344 @@
+'use strict';
+'require baseclass';
+'require rpc';
+'require zapret2.strategy-model as model';
+
+const schema = rpc.declare({
+    object: 'luci.zapret2.editor', method: 'parameter_help', expect: { '': {} }, reject: true
+});
+const manual = 'https://github.com/bol-van/zapret2/blob/v1.0.8/docs/manual.en.md#full-list-of-options';
+
+const hints = {
+    'name': _('Имя профиля. На условия сопоставления не влияет.'),
+    'template': _('Шаблон для импорта в другие профили. Сам по себе не выбирается для трафика.'),
+    'import': _('Имя шаблона. Импорт добавляет списки и переопределяет ранее заданные скалярные параметры.'),
+    'skip': _('Пропускает профиль при выборе правила.'),
+    'cookie': _('Строка, доступная всем Lua-действиям этого профиля.'),
+    'filter-tcp': _('TCP-порты и диапазоны через запятую. Поддерживаются * и отрицание ~.'),
+    'filter-udp': _('UDP-порты и диапазоны через запятую. Поддерживаются * и отрицание ~.'),
+    'filter-l3': _('Версия IP для выбора профиля.'),
+    'filter-l7': _('Протоколы приложения через запятую. Профиль может быть выбран заново, когда протокол определится.'),
+    'filter-icmp': _('Типы ICMP и необязательные коды через двоеточие.'),
+    'filter-ipp': _('Номера IP-протоколов. Для TCP, UDP и ICMP используются отдельные фильтры.'),
+    'hostlist': _('Путь к файлу доменов для включения.'),
+    'hostlist-domains': _('Домены для включения через запятую.'),
+    'hostlist-exclude': _('Путь к файлу доменов для исключения.'),
+    'hostlist-exclude-domains': _('Домены для исключения через запятую.'),
+    'hostlist-auto': _('Путь к автоматически пополняемому списку доменов.'),
+    'ipset': _('Путь к файлу IP-адресов или подсетей для включения.'),
+    'ipset-ip': _('IP-адреса или подсети для включения через запятую.'),
+    'ipset-exclude': _('Путь к файлу IP-адресов или подсетей для исключения.'),
+    'ipset-exclude-ip': _('IP-адреса или подсети для исключения через запятую.'),
+    'payload': _('Типы полезной нагрузки для следующих Lua-действий. Действует до следующего --payload.'),
+    'in-range': _('Ограничение следующих Lua-действий по позиции во входящем потоке.'),
+    'out-range': _('Ограничение следующих Lua-действий по позиции в исходящем потоке.'),
+    'lua-desync': _('Вызов функции Lua при обработке подходящего пакета. Действия выполняются сверху вниз.'),
+    'lua-init': _('Lua-код или @путь к файлу. Выполняется один раз при запуске. @luci-script подключает текст из поля Lua в этом месте.'),
+    'blob': _('Имя и источник бинарных данных для Lua. Например, имя:@путь или имя:0xHEX.'),
+    'ipcache-hostname': _('Кэшировать имена хостов по IP для раннего выбора профиля.')
+};
+const labels = {
+    filter: _('Фильтр'), scope: _('Область действия'), action: _('Действие Lua'),
+    profile: _('Профиль'), global: _('Запуск'), custom: _('Параметр')
+};
+const luaHints = {
+    blob: _('Имя уже загруженных бинарных данных.'),
+    repeats: _('Число повторов, если его поддерживает функция.'),
+    pos: _('Позиция или последовательность позиций в формате этой функции.'),
+    wsize: _('Значение поля TCP Window Size.'),
+    scale: _('Показатель TCP Window Scale.'),
+    host: _('Имя хоста, передаваемое выбранной функции.'),
+    ip_id: _('Режим обработки IP ID, если его поддерживает функция.')
+};
+const builtIn = Object.keys(hints);
+
+function button(label, click, attrs = {}) {
+    return E('button', { type: 'button', class: 'z2-button', click, ...attrs }, [label]);
+}
+function input(label, value, change) {
+    return E('input', { type: 'text', class: 'z2-input', spellcheck: 'false',
+        'aria-label': label, value, input: event => change(event.target.value) });
+}
+function hint(text) {
+    return E('small', { class: 'z2-builder-hint' }, [text]);
+}
+
+return baseclass.extend({
+    create(raw) {
+        this.raw = raw;
+        this.openState = new WeakMap();
+        this.help = {};
+        this.mode = 'visual';
+        this.globalOpen = false;
+        this.visual = E('div', { class: 'z2-builder', id: 'z2-mode-visual' });
+        this.text = E('div', { class: 'z2-raw-panel', id: 'z2-mode-text' }, [
+            E('p', {}, [_('Здесь доступен исходный формат nfqws2. Переход между режимами сам по себе не меняет текст.')]),
+            raw
+        ]);
+        this.visualButton = button(_('Конструктор'), () => this.setMode('visual'), { 'aria-controls': 'z2-mode-visual' });
+        this.textButton = button(_('Текст'), () => this.setMode('text'), { 'aria-controls': 'z2-mode-text' });
+        this.legend = E('div', { class: 'z2-builder-legend' }, ['filter', 'scope', 'action'].map(type =>
+            E('span', { class: 'z2-builder-badge', 'data-kind': type }, [labels[type]])));
+        const root = E('div', {}, [
+            E('div', { class: 'z2-builder-toolbar', role: 'group', 'aria-label': _('Режим редактора') }, [
+                this.visualButton, this.textButton
+            ]),
+            this.legend, this.visual, this.text
+        ]);
+        this.setMode('visual');
+        return root;
+    },
+
+    fetchHelp() {
+        if (this.helpPending || this.helpLoaded) return;
+        this.helpPending = true;
+        schema().then(data => {
+            this.help = model.helpOptions(data.help || '');
+            this.helpLoaded = true;
+            if (this.mode === 'visual') this.render();
+        }).catch(() => { /* Core hints and arbitrary option names remain available. */ })
+            .finally(() => { this.helpPending = false; });
+    },
+
+    setMode(mode) {
+        this.mode = mode;
+        this.visual.hidden = this.legend.hidden = mode !== 'visual';
+        this.text.hidden = mode !== 'text';
+        this.visualButton.setAttribute('aria-pressed', String(mode === 'visual'));
+        this.textButton.setAttribute('aria-pressed', String(mode === 'text'));
+        if (mode === 'visual') this.reload();
+    },
+
+    reload() {
+        if (this.mode !== 'visual') return;
+        this.doc = model.parse(this.raw.value);
+        this.render();
+    },
+
+    commit(render) {
+        this.raw.value = model.serialize(this.doc);
+        if (render) this.render();
+    },
+
+    move(items, index, by) {
+        const to = index + by;
+        if (to < 0 || to >= items.length) return;
+        [items[index], items[to]] = [items[to], items[index]];
+        this.commit(true);
+    },
+
+    moveButtons(items, index, description) {
+        return E('div', { class: 'z2-builder-reorder' }, [
+            button('↑', () => this.move(items, index, -1), {
+                disabled: index === 0, 'aria-label': _('Выше: ') + description, title: _('Переместить выше')
+            }),
+            button('↓', () => this.move(items, index, 1), {
+                disabled: index === items.length - 1, 'aria-label': _('Ниже: ') + description, title: _('Переместить ниже')
+            }),
+            button(_('Удалить'), () => {
+                items.splice(index, 1);
+                this.commit(true);
+            }, { 'aria-label': _('Удалить: ') + description })
+        ]);
+    },
+
+    describe(name) {
+        return hints[name] || this.help[name]?.description || _('Параметр установленной версии nfqws2 или расширения. Сверьте значение с документацией.');
+    },
+
+    luaField(item, set) {
+        const action = model.luaParts(item.value || '');
+        const block = E('div', { class: 'z2-builder-lua' });
+        const sync = () => set(model.encodeLua(action));
+        const rebuild = () => {
+            block.replaceChildren(
+                E('label', {}, [
+                    E('span', {}, [_('Функция Lua')]),
+                    input(_('Имя функции Lua'), action.fn, value => { action.fn = value; sync(); })
+                ]),
+                ...action.args.map((arg, index) => {
+                    const v = input(_('Значение аргумента %s').format(index + 1), arg.value || '',
+                        value => { arg.value = value; sync(); });
+                    v.disabled = arg.value === undefined;
+                    const bare = E('input', { type: 'checkbox', checked: arg.value === undefined || null,
+                        change: event => {
+                            arg.value = event.target.checked ? undefined : v.value;
+                            v.disabled = event.target.checked;
+                            sync();
+                        }
+                    });
+                    const generic = _('Значение передаётся в desync.arg. Двоеточие в значении запишите как \\:.');
+                    const explanation = hint(luaHints[arg.key] || generic);
+                    return E('div', { class: 'z2-lua-arg' }, [
+                        E('label', {}, [
+                            E('span', {}, [_('Аргумент %s').format(index + 1)]),
+                            input(_('Имя аргумента %s').format(index + 1), arg.key, value => {
+                                arg.key = value;
+                                explanation.textContent = luaHints[value] || generic;
+                                sync();
+                            })
+                        ]),
+                        E('label', {}, [E('span', {}, [_('Значение')]), v]),
+                        E('label', { class: 'z2-lua-bare' }, [bare, ' ', _('Без значения')]),
+                        button('×', () => { action.args.splice(index, 1); sync(); rebuild(); },
+                            { 'aria-label': _('Удалить аргумент %s').format(index + 1) }),
+                        explanation
+                    ]);
+                }),
+                button(_('Добавить аргумент Lua'), () => {
+                    action.args.push({ key: '', value: '' });
+                    rebuild();
+                    sync();
+                })
+            );
+        };
+        rebuild();
+        return block;
+    },
+
+    row(items, index) {
+        const original = items[index];
+        const item = model.option(original);
+        if (!item) {
+            if (!original.trim()) return null;
+            return E('li', { class: 'z2-builder-row', 'data-kind': 'custom' }, [
+                E('div', {}, [E('code', {}, [original]), hint(_('Эту строку можно изменить в текстовом режиме.'))]),
+                this.moveButtons(items, index, _('Строка %s').format(index + 1))
+            ]);
+        }
+        const type = model.kind(item.name);
+        const set = value => {
+            item.value = value;
+            items[index] = model.encode(item);
+            this.commit(false);
+        };
+        const value = input('--' + item.name, item.value || '', value => set(value));
+        value.placeholder = this.help[item.name]?.syntax || _('Значение');
+        if (item.value === undefined) value.disabled = true;
+        const bare = E('input', { type: 'checkbox', checked: item.value === undefined || null,
+            change: event => {
+                value.disabled = event.target.checked;
+                set(event.target.checked ? undefined : value.value);
+            }
+        });
+        return E('li', { class: 'z2-builder-row', 'data-kind': type }, [
+            E('div', { class: 'z2-builder-row-main' }, [
+                E('div', { class: 'z2-builder-row-title' }, [
+                    E('code', {}, ['--' + item.name]),
+                    E('span', { class: 'z2-builder-badge', 'data-kind': type }, [labels[type]])
+                ]),
+                hint(this.describe(item.name)),
+                type === 'action' ? this.luaField(item, set) :
+                    E('div', { class: 'z2-value-row' }, [value, E('label', {}, [bare, ' ', _('Без значения')])])
+            ]),
+            this.moveButtons(items, index, '--' + item.name)
+        ]);
+    },
+
+    addOption(items, global) {
+        const ids = [...new Set([...builtIn, ...Object.keys(this.help)])]
+            .filter(name => model.globals.has(name) === global && !model.managed.has(name)).sort();
+        const id = 'z2-options-' + (++this.nextId);
+        const select = E('input', { class: 'z2-input', list: id,
+            'aria-label': global ? _('Новый общий параметр') : _('Новый параметр правила'),
+            placeholder: _('Выберите или введите флаг') });
+        const feedback = E('small', { class: 'z2-builder-hint', role: 'status' });
+        const read = () => select.value.trim().replace(/^--/, '');
+        select.addEventListener('input', () => {
+            const name = read();
+            feedback.textContent = name ? this.describe(name) : '';
+        });
+        const submit = () => {
+            const name = read();
+            if (!/^[a-zA-Z0-9][\w-]*$/.test(name) || model.managed.has(name)) {
+                feedback.textContent = _('Введите имя флага. Параметры procd и --new заданы отдельно.');
+                return;
+            }
+            if (model.globals.has(name) && !global) {
+                feedback.textContent = _('Добавьте этот флаг в раздел общих параметров.');
+                return;
+            }
+            const bare = ['skip', 'template', 'bind-fix4', 'bind-fix6'].includes(name);
+            items.push('--' + name + (bare ? '' : '='));
+            this.commit(true);
+        };
+        select.addEventListener('keydown', event => {
+            if (event.key === 'Enter') { event.preventDefault(); submit(); }
+        });
+        return E('div', { class: 'z2-add-option' }, [
+            select, E('datalist', { id }, ids.map(name => E('option', { value: '--' + name }))),
+            button(_('Добавить параметр'), submit), feedback
+        ]);
+    },
+
+    renderBlock(items, global) {
+        return E('div', { class: 'z2-builder-card-body' }, [
+            E('ol', { class: 'z2-builder-rows' }, items.map((_, i) => this.row(items, i)).filter(Boolean)),
+            this.addOption(items, global)
+        ]);
+    },
+
+    ruleName(rule, index) {
+        const lastName = rule.lines.map(model.option).filter(item => item?.name === 'name').pop();
+        return lastName?.value?.trim() || (rule.marker && model.option(rule.marker)?.value?.trim()) ||
+            _('Правило %s').format(index + 1);
+    },
+
+    ruleCard(rule, index, firstWorking) {
+        const isTemplate = rule.lines.some(line => model.option(line)?.name === 'template');
+        const name = this.ruleName(rule, index);
+        const kind = isTemplate ? _('Шаблон') : _('Правило %s').format(index + 1);
+        const marker = rule.marker && model.option(rule.marker);
+        const markerField = marker?.value !== undefined ? E('label', { class: 'z2-builder-marker' }, [
+            E('span', {}, [_('Имя в --new')]),
+            input(_('Имя правила из --new'), marker.value, value => {
+                rule.marker = model.encode({ ...marker, value: value || undefined });
+                this.commit(false);
+            })
+        ]) : '';
+        const detail = E('details', {
+            open: (this.openState.get(rule) ?? index === firstWorking) || null
+        }, [
+            E('summary', {}, [E('span', { class: 'z2-builder-badge' }, [kind]), E('strong', {}, [name])]),
+            markerField,
+            this.renderBlock(rule.lines, false)
+        ]);
+        detail.addEventListener('toggle', () => this.openState.set(rule, detail.open));
+        return E('article', { class: 'z2-builder-card' }, [
+            detail, this.moveButtons(this.doc.rules, index, name)
+        ]);
+    },
+
+    render() {
+        if (this.doc.blocked) {
+            this.visual.replaceChildren(
+                hint(_('Строки с продолжением или незакрытой кавычкой оставлены как есть. Измените их в текстовом режиме.')),
+                button(_('Открыть текст'), () => this.setMode('text'))
+            );
+            return;
+        }
+        this.nextId = 0;
+        const global = E('details', { open: this.globalOpen || null }, [
+            E('summary', {}, [_('Общие параметры и файлы Lua')]),
+            this.renderBlock(this.doc.global, true)
+        ]);
+        global.addEventListener('toggle', () => { this.globalOpen = global.open; });
+        const firstWorking = this.doc.rules.findIndex(rule =>
+            !rule.lines.some(line => model.option(line)?.name === 'template'));
+        this.visual.replaceChildren(
+            E('div', { class: 'z2-builder-card z2-builder-global' }, [global]),
+            E('p', { class: 'z2-builder-order' }, [
+                _('При совпадении выбирается первое подходящее правило. Внутри правила Lua-действия идут в порядке записи.')
+            ]),
+            ...this.doc.rules.map((rule, i) => this.ruleCard(rule, i, firstWorking)),
+            button(_('Добавить правило'), () => {
+                const rule = { marker: null, lines: ['--name=rule-' + (this.doc.rules.length + 1)] };
+                this.openState.set(rule, true);
+                this.doc.rules.push(rule);
+                this.commit(true);
+            }),
+            E('a', { href: manual, target: '_blank', rel: 'noopener noreferrer', class: 'z2-builder-doc' },
+                [_('Справочник параметров Zapret2')])
+        );
+    }
+});

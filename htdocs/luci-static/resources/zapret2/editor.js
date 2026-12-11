@@ -2,6 +2,7 @@
 'require baseclass';
 'require rpc';
 'require ui';
+'require zapret2.builder as builder';
 
 const method = (name, params = []) => rpc.declare({
     object: 'luci.zapret2.editor', method: name, params, reject: true, expect: { '': {} }
@@ -18,28 +19,6 @@ function button(text, fn, primary) {
     return E('button', { type: 'button', class: 'z2-button ' + (primary ? 'z2-primary' : ''), click: fn }, [text]);
 }
 
-function hue(text) {
-    let value = 0;
-    for (const ch of text) value = (value * 31 + ch.charCodeAt(0)) >>> 0;
-    return (value * 137.508) % 360;
-}
-
-function badge(text, key) {
-    return E('code', { class: 'z2-option', style: '--h:' + hue(key).toFixed(2) }, [text]);
-}
-
-function coloredLine(line) {
-    const m = line.trim().match(/^(--[\w-]+)(?:=(.*))?$/);
-    if (!m) return E('span', { class: 'z2-preview-comment' }, [line]);
-    const [, flag, value] = m;
-    const tokens = value == null ? [] : flag === '--lua-desync' ? value.split(':') : [value];
-    if (flag === '--new') return E('strong', { class: 'z2-preview-boundary' }, [_('Новое правило')]);
-    return [badge(flag, flag), ...tokens.map((part, i) => {
-        const name = part.split('=')[0];
-        return badge(part, (flag === '--lua-desync' && i === 0 ? 'technique:' : flag + ':') + name);
-    })];
-}
-
 function textarea(label, lines) {
     return E('textarea', { class: 'z2-input z2-editor-text', rows: lines, spellcheck: 'false',
         'aria-label': label });
@@ -52,7 +31,6 @@ function field(title, controls) {
 return baseclass.extend({
     create(owner) {
         this.owner = owner;
-        this.fields = {};
         this.busy = false;
         this.request = false;
         this.waiting = false;
@@ -63,7 +41,8 @@ return baseclass.extend({
         this.lua = textarea(_('Lua скрипт'), 9);
         this.service = textarea(_('Переменные OpenWrt'), 6);
         this.service.placeholder = 'NFQWS2_PORTS_TCP=80,443\nNFQWS2_TCP_PKT_OUT=20\nDISABLE_IPV6=1';
-        this.preview = E('div', { class: 'z2-preview' });
+        this.builder = builder;
+        this.builderNode = this.builder.create(this.raw);
         this.active = E('code', { class: 'z2-path' });
         this.result = E('p', { class: 'z2-release-result', role: 'status' });
         this.log = E('pre', { class: 'z2-entries' });
@@ -76,11 +55,6 @@ return baseclass.extend({
             _('Переключить активную стратегию?'),
             _('Zapret2 перезапустится после проверки. Если служба не поднимет NFQUEUE, будет восстановлена предыдущая конфигурация.'),
             () => this.execute(true)), true);
-        this.fields.raw = this.raw;
-        this.fields.lua = this.lua;
-        this.fields.service = this.service;
-        for (const [name, el] of Object.entries(this.fields))
-            el.addEventListener('input', () => { if (name === 'raw') this.renderPreview(); });
         this.setDisabled();
         return E('article', { class: 'z2-card z2-edit' }, [
             E('h2', {}, [_('Стратегии')]),
@@ -89,7 +63,7 @@ return baseclass.extend({
             E('div', { class: 'z2-edit-toolbar' }, [this.source, this.loadButton, this.name]),
             field(_('Аргументы nfqws2'), [
                 E('p', {}, [_('Записывайте аргументы в формате файла стратегии. Параметры запуска procd задаёт OpenWrt.')]),
-                E('div', { class: 'z2-edit-grid' }, [this.raw, this.preview])
+                this.builderNode
             ]),
             E('details', { class: 'z2-editor-extra' }, [
                 E('summary', {}, [_('Lua и параметры OpenWrt')]),
@@ -108,14 +82,6 @@ return baseclass.extend({
         ]);
     },
 
-    renderPreview() {
-        const lines = this.raw.value.split(/\r?\n/).filter(Boolean);
-        this.preview.replaceChildren(...lines.slice(0, 400).map(line =>
-            E('div', { class: 'z2-preview-line' }, coloredLine(line))));
-        if (lines.length > 400) this.preview.append(E('p', {}, [_('В цветном просмотре показаны первые 400 строк.')]));
-        if (!lines.length) this.preview.append(E('p', {}, [_('Здесь появится цветной обзор параметров.')]));
-    },
-
     setDisabled() {
         const locked = !this.owner.writable || this.busy || this.request || this.waiting;
         this.loadButton.disabled = this.request;
@@ -128,6 +94,7 @@ return baseclass.extend({
     },
 
     refresh() {
+        this.builder.fetchHelp();
         if (this.refreshing) return this.refreshing;
         this.refreshing = catalog().then(data => {
             this.active.textContent = data.active || _('Активный файл не определён');
@@ -164,7 +131,7 @@ return baseclass.extend({
         const target = this.source.value;
         if (!target) {
             this.name.value = this.raw.value = this.lua.value = this.service.value = '';
-            this.renderPreview();
+            this.builder.reload();
             this.status(_('Новый черновик.'));
             return Promise.resolve();
         }
@@ -177,7 +144,7 @@ return baseclass.extend({
             this.raw.value = data.raw || '';
             this.lua.value = data.lua || '';
             this.service.value = data.service || '';
-            this.renderPreview();
+            this.builder.reload();
             this.status(file ? _('Загружена копия. Задайте имя черновика.') : _('Черновик открыт.'));
         }).catch(error => this.status(error.message, 'error')).finally(() => {
             this.request = false;
