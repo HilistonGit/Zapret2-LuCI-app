@@ -1,0 +1,24 @@
+{
+  "luci-app-zapret2-editor": {
+    "description": "Trusted administrator access to Zapret2 strategies, Lua and user lists",
+    "read": {
+      "ubus": {
+        "luci.zapret2.editor": [
+          "catalog",
+          "get_draft",
+          "get_list"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "luci.zapret2.editor": [
+          "save_draft",
+          "validate",
+          "activate",
+          "apply_list"
+        ]
+      }
+    }
+  }
+}

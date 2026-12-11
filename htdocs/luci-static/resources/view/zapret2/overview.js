@@ -3,6 +3,7 @@
 'require rpc';
 'require poll';
 'require ui';
+'require zapret2.editor as strategyEditor';
 
 const call = (method) => rpc.declare({
     object: 'luci.zapret2', method, expect: { '': {} }, reject: true
@@ -69,6 +70,8 @@ return view.extend({
         this.details = null;
         this.detailsError = false;
         this.currentTab = 'overview';
+        this.releaseChecked = false;
+        this.editor = new strategyEditor();
 
         const f = (name, cls, tag = 'span') => {
             this.fields[name] = E(tag, { class: cls || '' });
@@ -89,7 +92,7 @@ return view.extend({
         ]);
 
         const labels = {
-            overview: _('Обзор'), profile: _('Активный профиль'),
+            overview: _('Обзор'), profile: _('Активный профиль'), strategies: _('Стратегии'),
             lists: _('Списки'), updates: _('Обновления')
         };
         for (const [id, label] of Object.entries(labels)) {
@@ -140,6 +143,8 @@ return view.extend({
             input: () => this.renderSelectedList()
         });
         this.listSearch = search;
+        this.panels.strategies.append(this.editor.create(this));
+
         this.panels.lists.append(
             E('article', { class: 'z2-card' }, [
                 heading(_('Домены и IP'), _('Файлы из активного профиля. Выберите список для просмотра и поиска.')),
@@ -147,6 +152,10 @@ return view.extend({
                     f('listNav', 'z2-list-nav', 'div'),
                     E('div', { class: 'z2-list-body' }, [
                         f('selectedList', 'z2-selected', 'h3'), f('listPath', 'z2-path', 'code'),
+                        f('listKind', 'z2-caption', 'p'),
+                        E('button', { type: 'button', class: 'z2-button', hidden: true,
+                            click: () => { if (this.editableList) this.editor.editList(this.editableList); }
+                        }, [_('Редактировать список')]),
                         search, f('listSummary', 'z2-caption', 'p'), f('listContents', 'z2-entries', 'pre')
                     ])
                 ])
@@ -156,17 +165,24 @@ return view.extend({
         this.panels.updates.append(
             E('article', { class: 'z2-card' }, [
                 heading(_('Обновление Zapret2'), _('Архив скачивается на роутер. Установка запускается отдельной командой.')),
-                E('ol', { class: 'z2-steps' }, [
-                    E('li', {}, [E('h3', {}, [_('Последний релиз')]), f('latest', 'z2-value'), button('check_release')]),
-                    E('li', {}, [E('h3', {}, [_('Скачанный архив')]), f('downloaded', 'z2-value'), button('download', 'primary')]),
-                    E('li', {}, [E('h3', {}, [_('Установленная версия')]), f('installed', 'z2-value'), button('apply_update')])
+                E('div', { class: 'z2-version-grid' }, [
+                    E('div', { class: 'z2-version-card' }, [
+                        E('h3', {}, [_('На роутере')]), f('installed', 'z2-value', 'code')
+                    ]),
+                    E('div', { class: 'z2-version-card' }, [
+                        E('h3', {}, [_('Последний релиз GitHub')]), f('latest', 'z2-value', 'code'), button('check_release')
+                    ])
+                ]),
+                E('div', { class: 'z2-release-strip' }, [
+                    button('download', 'primary'), button('apply_update', 'primary'),
+                    E('span', {}, [_('Скачанный архив: '), f('downloaded', 'z2-caption')])
                 ]),
                 f('releaseResult', 'z2-release-result', 'p')
             ])
         );
 
         const page = E('div', { class: 'z2-dashboard' }, [
-            E('link', { rel: 'stylesheet', href: L.resource('zapret2/overview.css') + '?v=3' }),
+            E('link', { rel: 'stylesheet', href: L.resource('zapret2/overview.css') + '?v=4' }),
             E('div', { class: 'z2-hero' }, [
                 E('div', {}, [E('h2', {}, ['Zapret2']), f('heroProfile', 'z2-hero-profile', 'p')]),
                 f('heroState', 'z2-pip', 'span')
@@ -177,6 +193,7 @@ return view.extend({
         ]);
         this.fields.notice.setAttribute('role', 'status');
         this.fields.releaseResult.setAttribute('role', 'status');
+        this.editListButton = this.fields.listKind.nextElementSibling;
         this.openTab('overview');
         this.showStatus(data);
         poll.add(() => this.refreshStatus(), 3);
@@ -191,6 +208,11 @@ return view.extend({
             else this.tabs[name].removeAttribute('aria-current');
         }
         if (id === 'profile' || id === 'lists') this.loadDetails();
+        if (id === 'strategies') this.editor.refresh();
+        if (id === 'updates' && !this.releaseChecked && this.writable && this.data && !this.data.busy) {
+            this.releaseChecked = true;
+            this.run('check_release');
+        }
     },
 
     showStatus(data) {
@@ -213,13 +235,17 @@ return view.extend({
         f.profileFile.textContent = profile || _('Отдельный файл не определён');
         f.latest.textContent = data?.latest || '—';
         f.downloaded.textContent = data?.downloaded || '—';
+        const same = data?.latest && data.latest === version;
+        const comparison = same ? _('Установлена последняя версия.') :
+            data?.latest && version !== '—' ? _('Версии отличаются.') : _('Проверьте версию в репозитории.');
         const currentArchive = data?.downloaded && data.downloaded === version;
         f.releaseResult.textContent = data?.busy ? releaseMessage(data.result) || _('Операция выполняется…') :
-            [releaseMessage(data?.result), currentArchive ? _('Скачанная версия уже установлена.') : ''].filter(Boolean).join(' ');
+            [comparison, releaseMessage(data?.result), currentArchive && !same ? _('Скачанная версия уже установлена.') : ''].filter(Boolean).join(' ');
         if (!data) this.notify(_('Не удалось получить состояние Zapret2.'), 'error');
         else if (this.noticeOffline) this.notify('', '');
         this.noticeOffline = !data;
         this.updateButtons();
+        this.editor.tick(data);
         if (data && (this.currentTab === 'profile' || this.currentTab === 'lists')) this.loadDetails();
     },
 
@@ -227,15 +253,22 @@ return view.extend({
         const data = this.data;
         const current = this.fields.installed.textContent;
         const locked = !data || !this.writable || !!this.pending || !!data.busy;
+        const releaseDifferent = !!data?.latest && current !== '—' && data.latest !== current;
+        const parse = v => /^v\d+\.\d+\.\d+$/.test(v || '') ? v.slice(1).split('.').map(Number) : [];
+        const base = parse(current);
+        const remote = parse(data?.latest);
+        const firstDifference = remote.findIndex((value, i) => value !== base[i]);
+        const upgrade = base.length === 3 && remote.length === 3 && firstDifference >= 0 &&
+            remote[firstDifference] > base[firstDifference];
         const available = {
             start: data?.installed && !data.running, stop: data?.running, restart: data?.running,
             enable: data?.installed && !data.enabled, disable: data?.enabled,
-            check_release: true, download: true,
-            apply_update: data?.running && data.downloaded && data.downloaded !== current
+            check_release: true, download: releaseDifferent,
+            apply_update: data?.running && upgrade && data.downloaded === data.latest
         };
         for (const [name, button] of Object.entries(this.buttons)) {
             button.disabled = locked || !available[name];
-            button.hidden = name === 'enable' ? !!data?.enabled : name === 'disable' ? !data?.enabled : name === 'start' ? !!data?.running : name === 'restart' || name === 'stop' ? !data?.running : false;
+            button.hidden = name === 'download' ? !releaseDifferent : name === 'apply_update' ? !upgrade || data?.downloaded !== data?.latest : name === 'enable' ? !!data?.enabled : name === 'disable' ? !data?.enabled : name === 'start' ? !!data?.running : name === 'restart' || name === 'stop' ? !data?.running : false;
         }
     },
 
@@ -357,6 +390,10 @@ return view.extend({
         this.listSearch.disabled = !list?.entries;
         f.selectedList.textContent = list?.name || '';
         f.listPath.textContent = list?.path || '';
+        this.editableList = list?.entries && /^(list-.+-user\.txt|ipset-.+-user\.txt|zapret-(hosts|ip)-user.*\.txt)$/.test(list.name) ? list : null;
+        this.editListButton.hidden = !this.editableList || !this.writable;
+        this.editListButton.disabled = !!this.data?.busy;
+        f.listKind.textContent = list ? (this.editableList ? _('Пользовательский список') : _('Просмотр')) : '';
         const query = this.listSearch.value.trim().toLowerCase();
         const matches = list?.entries?.filter(line => line.toLowerCase().includes(query)) || [];
         f.listSummary.textContent = !list ? '' : list.entries ?

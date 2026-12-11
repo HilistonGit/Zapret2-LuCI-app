@@ -96,3 +96,28 @@
     .z2-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .z2-stats .z2-card:last-child { grid-column: 1 / -1; }
 }
+.z2-edit h2 { font-size: 1.35rem; margin-bottom: .45rem; }
+.z2-edit p { color: var(--z2-muted); margin-bottom: .6rem; }
+.z2-edit-toolbar, .z2-edit-grid, .z2-version-grid { display: grid; gap: .75rem; }
+.z2-edit-toolbar { grid-template-columns: minmax(0, 1fr) auto minmax(9rem, .45fr); margin: .85rem 0; align-items: center; }
+.z2-edit-grid, .z2-version-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.z2-edit-section { margin: 1rem 0; }
+.z2-edit-section h3 { margin-bottom: .35rem; }
+.z2-editor-text { width: 100%; resize: vertical; font: .9rem/1.48 monospace; }
+.z2-preview { max-height: 28rem; overflow: auto; min-width: 0; background: #101f2e; border: 1px solid var(--z2-edge); border-radius: .45rem; padding: .5rem; }
+.z2-preview-line { display: flex; flex-wrap: wrap; gap: .28rem; padding: .2rem .15rem; overflow-wrap: anywhere; }
+.z2-dashboard .z2-option { background: hsl(var(--h) 40% 22%); color: hsl(var(--h) 85% 85%); border-left: 3px solid hsl(var(--h) 70% 58%); padding: .16rem .35rem; border-radius: .25rem; white-space: normal; }
+.z2-preview-comment { color: var(--z2-muted); }
+.z2-preview-boundary { color: var(--z2-accent); padding: .35rem 0; }
+.z2-editor-extra, .z2-editor-log { border: 1px solid var(--z2-edge); padding: .65rem .8rem; border-radius: .5rem; margin: .65rem 0; }
+.z2-editor-extra summary, .z2-editor-log summary { cursor: pointer; font-weight: 650; }
+.z2-release-result[data-type="error"] { color: var(--z2-warn); }
+.z2-release-result[data-type="success"] { color: var(--z2-accent); }
+.z2-version-card { display: grid; gap: .65rem; align-content: start; background: #101f2e; padding: .9rem; border-radius: .55rem; border: 1px solid var(--z2-edge); }
+.z2-version-card code { color: var(--z2-accent); background: transparent; padding: 0; }
+.z2-version-card .z2-button { justify-self: start; }
+.z2-release-strip { display: flex; flex-wrap: wrap; gap: .7rem; align-items: center; padding-top: .8rem; }
+#modal_dialog textarea.z2-editor-text { min-height: 14rem; }
+@media (max-width: 690px) {
+    .z2-edit-toolbar, .z2-edit-grid { grid-template-columns: 1fr; }
+}
