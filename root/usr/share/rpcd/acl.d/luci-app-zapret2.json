@@ -19,7 +19,8 @@
           "disable",
           "check_release",
           "download",
-          "apply_update"
+          "apply_update",
+          "install"
         ]
       }
     }

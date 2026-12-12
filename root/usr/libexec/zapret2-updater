@@ -9,20 +9,55 @@ binary=/opt/zapret2/nfq2/nfqws2
 base=https://github.com/bol-van/zapret2/releases
 api=https://api.github.com/repos/bol-van/zapret2/releases/latest
 scratch=
+stage=
+operation=${1:-}
+install_root=/opt/zapret2
+hotplug=/etc/hotplug.d/iface/90-zapret2
+boot_start=/etc/rc.d/S21zapret2
+legacy_init=/etc/init.d/zapret
+openwrt_release=/etc/openwrt_release
+fw4=/sbin/fw4
+queues=/proc/net/netfilter/nfnetlink_queue
+install_queue=300
+install_committed=0
+root_created=0
+init_created=0
+hotplug_created=0
 
 cleanup() {
+    if [ "$operation" = install ] && [ "$install_committed" = 0 ]; then
+        rollback_install || report 'Installation failed and could not be completely rolled back. See the installation log.'
+        install_phase error
+    fi
     [ -z "$scratch" ] || rm -f "$scratch"
+    [ -z "$stage" ] || rm -rf "$stage"
     rmdir "$state/lock" 2>/dev/null
 }
+[ -d "$state/lock" ] || exit 1
 trap cleanup EXIT
 trap 'exit 1' INT TERM
-[ -d "$state/lock" ] || exit 1
 
 report() {
-    printf '%s\n' "$*" > "$state/result.next" &&
-        mv "$state/result.next" "$state/result"
+    local name=result
+    [ "$operation" != install ] || name=install-result
+    printf '%s\n' "$*" > "$state/$name.next" &&
+        mv "$state/$name.next" "$state/$name"
 }
-fail() { report "$*"; exit 1; }
+install_phase() {
+    printf '%s\n' "$1" > "$state/install-phase.next" &&
+        mv "$state/install-phase.next" "$state/install-phase"
+}
+linux_arch() {
+    case "$1" in
+        linux-arm64|linux-arm|linux-x86_64|linux-x86|linux-mips|linux-mipsel|linux-mips64|linux-mipsel64|linux-riscv64|linux-lexra|linux-ppc) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+fail() {
+    [ "$operation" != install ] || printf '%s\n' "$*" >&2
+    report "$*"
+    exit 1
+}
 semver() { printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; }
 digest_ok() { printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{64}$'; }
 curl_https() {
@@ -62,13 +97,16 @@ check_archive() {
 release_download() {
     fetch_info
     mkdir -p "$downloads" || fail 'Could not create the release directory.'
-    scratch=$(mktemp "$downloads/.download.XXXXXX") || fail 'Could not create a temporary file.'
-    report "Downloading $tag…"
-    curl_https --max-filesize 33554432 -o "$scratch" "$base/download/$tag/$archive" ||
-        fail 'Download failed or exceeds the size limit.'
-    check_archive "$scratch" "$digest" || fail 'The archive SHA-256 does not match GitHub.'
-    mv "$scratch" "$downloads/$archive" || fail 'Could not save the verified archive.'
-    scratch=
+    if [ ! -f "$downloads/$archive" ] || [ -L "$downloads/$archive" ] ||
+        ! check_archive "$downloads/$archive" "$digest"; then
+        scratch=$(mktemp "$downloads/.download.XXXXXX") || fail 'Could not create a temporary file.'
+        report "Downloading $tag…"
+        curl_https --max-filesize 33554432 -o "$scratch" "$base/download/$tag/$archive" ||
+            fail 'Download failed or exceeds the size limit.'
+        check_archive "$scratch" "$digest" || fail 'The archive SHA-256 does not match GitHub.'
+        mv "$scratch" "$downloads/$archive" || fail 'Could not save the verified archive.'
+        scratch=
+    fi
     { printf '%s\n' "$tag"; printf '%s\n' "$digest"; } > "$downloads/ready.next" &&
         mv "$downloads/ready.next" "$downloads/ready" || fail 'Could not record the download.'
     report "$tag downloaded and verified."
@@ -107,7 +145,7 @@ update_binary() {
         *) fail 'Unsupported installation layout.' ;;
     esac
     arch=$(basename "$(dirname "$target")")
-    case "$arch" in linux-arm64|linux-arm|linux-x86_64|linux-x86|linux-mips|linux-mipsel|linux-mips64|linux-mips64el|linux-riscv64) ;; *) fail 'Unsupported architecture.' ;; esac
+    linux_arch "$arch" || fail 'Unsupported architecture.'
     active_pid=$(running_pid)
     [ -n "$active_pid" ] || fail 'Start Zapret2 before updating so its active settings can be validated.'
     current=$(installed_version "$binary")
@@ -149,7 +187,207 @@ update_binary() {
     fail 'The new release failed to start. The previous binary was restored and restarted.'
 }
 
-case "${1:-}" in
+check_fresh_system() {
+    local path services
+    for path in "$install_root" "$init" "$hotplug" "$boot_start"; do
+        [ ! -e "$path" ] && [ ! -L "$path" ] ||
+            fail 'Existing Zapret2 files were found. Fresh installation was skipped.'
+    done
+    services=$(ubus call service list 2>/dev/null) || fail 'Could not query OpenWrt procd.'
+    [ -z "$(printf '%s' "$services" | jsonfilter -e '@.zapret2')" ] ||
+        fail 'Zapret2 is already registered with procd.'
+    if printf '%s' "$services" | jsonfilter -e '@.zapret.instances.*.running' | grep -qx true ||
+        { [ -x "$legacy_init" ] && "$legacy_init" enabled; }; then
+        fail 'Stop and disable the legacy Zapret service before installing Zapret2.'
+    fi
+    if command -v nft >/dev/null && nft list table inet zapret2 >/dev/null 2>&1; then
+        fail 'A Zapret2 firewall table already exists. Fresh installation was skipped.'
+    fi
+}
+
+install_dependencies() {
+    local pkg missing= manager
+    if command -v apk >/dev/null; then
+        manager=apk
+    elif command -v opkg >/dev/null; then
+        manager=opkg
+    else
+        return 1
+    fi
+    for pkg in kmod-nft-nat kmod-nft-offload kmod-nft-queue; do
+        if [ "$manager" = apk ]; then
+            apk info -e "$pkg" >/dev/null 2>&1 && continue
+        else
+            opkg list-installed "$pkg" | grep -q "^$pkg - " && continue
+        fi
+        missing="$missing $pkg"
+    done
+    [ -n "$missing" ] || return 0
+    "$manager" update || return 1
+    # The list contains only the fixed package names above.
+    if [ "$manager" = apk ]; then apk add $missing; else opkg install $missing; fi
+}
+
+validate_release_entries() {
+    LC_ALL=C tar -tzf "$1" > "$stage/entries" &&
+        LC_ALL=C awk -v prefix="$2/" '
+            index($0, prefix) != 1 || /[^A-Za-z0-9._+@\/-]/ ||
+            /(^|\/)\.\.?($|\/)/ || /\/\// {invalid=1}
+            {key=$0; sub(/\/$/, "", key); if (seen[key]++) invalid=1}
+            END {exit (NR==0 || invalid)}
+        ' "$stage/entries" &&
+        LC_ALL=C tar -tvzf "$1" > "$stage/types" &&
+        LC_ALL=C awk '
+            !/^[-d]/ {invalid=1}
+            END {exit (NR==0 || invalid)}
+        ' "$stage/types"
+}
+
+extract_platform() {
+    local file="$1" prefix="$2" tree="$3" arch candidate subdir
+    set -- "$prefix/install_bin.sh" "$prefix/common" "$prefix/init.d/openwrt" \
+        "$prefix/ipset" "$prefix/lua" "$prefix/files/fake" "$prefix/config.default"
+    while IFS= read -r candidate; do
+        [ -z "$candidate" ] || set -- "$@" "$candidate"
+    done <<EOF
+$(awk -v prefix="$prefix/" 'index($0,prefix)==1 && /\/binaries\/linux-[a-z0-9_]+\/ip2net$/ {print}' "$stage/entries")
+EOF
+    (umask 022; tar -xzf "$file" -C "$stage" "$@") || return 1
+    chmod 755 "$tree/install_bin.sh" || return 1
+    arch=$(ZAPRET_BASE="$tree" "$tree/install_bin.sh" getarch) || return 1
+    linux_arch "$arch" || return 1
+    (umask 022; tar -xzf "$file" -C "$stage" "$prefix/binaries/$arch/nfqws2" "$prefix/binaries/$arch/mdig") ||
+        return 1
+    mkdir -p -m 755 "$tree/nfq2" "$tree/ip2net" "$tree/mdig" "$tree/tmp" "$tree/init.d/openwrt/custom.d" || return 1
+    for candidate in nfqws2 ip2net mdig; do
+        [ -f "$tree/binaries/$arch/$candidate" ] && chmod 755 "$tree/binaries/$arch/$candidate" || return 1
+        subdir="$candidate"
+        [ "$candidate" != nfqws2 ] || subdir=nfq2
+        ln -s "../binaries/$arch/$candidate" "$tree/$subdir/$candidate" || return 1
+    done
+    for candidate in "$tree"/binaries/*; do
+        [ "$candidate" = "$tree/binaries/$arch" ] || rm -rf "$candidate" || return 1
+    done
+    install_arch="$arch"
+}
+
+configure_default() {
+    local tree="$1"
+    # The stock profile is a multiline assignment using unquoted CLI words.
+    awk '
+        {sub(/\r$/, "")}
+        $0=="NFQWS2_OPT=\"" {if (++blocks!=1) invalid=1; in_profile=1; next}
+        in_profile && $0=="\"" {in_profile=0; next}
+        in_profile {
+            for (i=1;i<=NF;i++) {
+                if ($i=="<HOSTLIST>" || $i=="<HOSTLIST_NOAUTO>") continue
+                if ($i !~ /^--[a-z0-9-]+(=[A-Za-z0-9_.:=+,~\/@-]+)?$/) invalid=1
+                print $i
+                count++
+            }
+        }
+        END {exit (in_profile || invalid || blocks!=1 || !count)}
+    ' "$tree/config.default" > "$tree/default.opt" || return 1
+    {
+        cat "$tree/config.default"
+        printf '\nFWTYPE=nftables\nINIT_APPLY_FW=1\nNFQWS2_ENABLE=1\nMODE_FILTER=none\nFLOWOFFLOAD=donttouch\nQNUM=%s\n' "$install_queue"
+        printf 'NFQWS2_OPT="$(cat %s/default.opt)"\n' "$install_root"
+    } > "$tree/config" &&
+        sh -n "$tree/config" &&
+        cp "$tree/ipset/zapret-hosts-user-exclude.txt.default" "$tree/ipset/zapret-hosts-user-exclude.txt" &&
+        printf '%s\n' '# Add domains here' > "$tree/ipset/zapret-hosts-user.txt" &&
+        touch "$tree/ipset/zapret-hosts-user-ipban.txt" &&
+        chmod 644 "$tree/default.opt" "$tree/config" "$tree"/ipset/zapret-hosts-user*.txt
+}
+
+check_default() (
+    local tree="$1"
+    set -f
+    # Match the word expansion used by the upstream OpenWrt service.
+    set -- $(cat "$tree/default.opt")
+    "$tree/nfq2/nfqws2" --dry-run "--qnum=$install_queue" --user=daemon --fwmark=0x40000000 \
+        "--lua-init=@$tree/lua/zapret-lib.lua" "--lua-init=@$tree/lua/zapret-antidpi.lua" \
+        "--lua-init=@$tree/lua/zapret-auto.lua" "$@"
+)
+
+fresh_running() {
+    local pid="$1"
+    [ -n "$pid" ] && [ -r "$queues" ] &&
+        awk -v queue="$install_queue" -v pid="$pid" '$1==queue && $2==pid {found=1} END{exit !found}' "$queues" &&
+        nft list table inet zapret2 | grep -Eq "[[:space:]]queue[[:space:]].*num[[:space:]]+$install_queue([[:space:]]|$)"
+}
+
+rollback_install() {
+    local failed=0
+    if [ "$init_created" = 1 ]; then
+        "$init" stop || :
+        "$init" disable || :
+        rm -f "$init" "$boot_start" || failed=1
+        if nft list table inet zapret2 >/dev/null 2>&1; then
+            nft delete table inet zapret2 || failed=1
+        fi
+    fi
+    [ "$hotplug_created" = 0 ] || rm -f "$hotplug" || failed=1
+    [ "$root_created" = 0 ] || rm -rf "$install_root" || failed=1
+    [ "$failed" = 0 ]
+}
+
+install_zapret2() {
+    local prefix tree pid attempt
+    exec > "$state/install.log" 2>&1
+    install_phase busy
+    report 'Checking the OpenWrt system…'
+    [ -f "$openwrt_release" ] && [ -x "$fw4" ] && [ -d "$(dirname "$hotplug")" ] ||
+        fail 'Fresh installation requires OpenWrt with firewall4.'
+    check_fresh_system
+    release_download
+    prefix="zapret2-$tag"
+    stage=$(mktemp -d "$(dirname "$install_root")/.zapret2-install.XXXXXX") || fail 'Could not allocate staging space in /opt.'
+    tree="$stage/$prefix"
+    report 'Selecting a compatible binary and preparing the stock profile…'
+    validate_release_entries "$downloads/$archive" "$prefix" || fail 'The release archive layout is unsupported.'
+    extract_platform "$downloads/$archive" "$prefix" "$tree" || fail 'No compatible Zapret2 binaries could be installed.'
+    target=$(readlink -f "$tree/nfq2/nfqws2") || fail 'Could not locate the staged binary.'
+    [ "$(installed_version "$target")" = "$tag" ] || fail 'The downloaded binary did not identify itself as the selected release.'
+    configure_default "$tree" || fail 'The upstream default profile has an unsupported format.'
+    # nfqws2 opens Lua files after dropping privileges during validation.
+    chmod 755 "$stage" "$tree" || fail 'Could not make staged Lua files readable.'
+    report 'Installing OpenWrt prerequisites…'
+    install_dependencies || fail 'OpenWrt could not install the kernel dependencies. See the installation log.'
+    check_default "$tree" || fail 'The stock profile did not pass nfqws2 validation.'
+    check_fresh_system
+    [ ! -r "$queues" ] || ! awk -v q="$install_queue" '$1==q{found=1} END{exit !found}' "$queues" ||
+        fail 'NFQUEUE 300 is already in use.'
+
+    report 'Registering and starting the Zapret2 service…'
+    mkdir -m 755 "$install_root" || fail 'Could not reserve the installation directory.'
+    root_created=1
+    mv "$tree/"* "$install_root/" || fail 'Could not move staged files into place.'
+    ln -sT "$install_root/init.d/openwrt/zapret2" "$init" || fail 'Could not register the init script.'
+    init_created=1
+    ln -sT "$install_root/init.d/openwrt/90-zapret2" "$hotplug" || fail 'Could not register the interface hook.'
+    hotplug_created=1
+    target="$install_root/binaries/$install_arch/nfqws2"
+    "$init" start || fail 'Could not start Zapret2.'
+    for attempt in 1 2 3 4 5 6 7 8; do
+        pid=$(running_pid)
+        if fresh_running "$pid"; then
+            sleep 1
+            if [ "$pid" = "$(running_pid)" ] && fresh_running "$pid"; then
+                "$init" enable && "$init" enabled || fail 'Could not enable Zapret2 at boot.'
+                report "$tag installed ($install_arch). Zapret2 is running and enabled at boot."
+                install_phase success
+                install_committed=1
+                return 0
+            fi
+        fi
+        sleep 1
+    done
+    fail 'Zapret2 did not hold NFQUEUE and install firewall rules. The fresh installation was rolled back.'
+}
+
+case "$operation" in
+    install) install_zapret2 ;;
     check_release) fetch_info; report "Latest stable release: $tag." ;;
     download) release_download ;;
     apply_update) update_binary ;;

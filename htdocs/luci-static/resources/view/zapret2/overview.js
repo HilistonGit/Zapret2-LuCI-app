@@ -12,14 +12,14 @@ const getStatus = call('status');
 const inspect = call('inspect');
 const commands = Object.fromEntries([
     'start', 'stop', 'restart', 'enable', 'disable',
-    'check_release', 'download', 'apply_update'
+    'check_release', 'download', 'apply_update', 'install'
 ].map(method => [method, call(method)]));
 
 const commandNames = {
     start: _('Запустить'), stop: _('Остановить'), restart: _('Перезапустить'),
     enable: _('Включить автозапуск'), disable: _('Отключить автозапуск'),
     check_release: _('Проверить версию'), download: _('Скачать релиз'),
-    apply_update: _('Установить обновление')
+    apply_update: _('Установить обновление'), install: _('Установить Zapret2')
 };
 
 const backendMessages = {
@@ -28,7 +28,20 @@ const backendMessages = {
     'Service command failed. Check the system log.': _('Не удалось выполнить команду. Проверьте системный журнал.'),
     'Another operation is in progress.': _('Дождитесь завершения текущей операции.'),
     'Reading the official GitHub release…': _('Получаю данные релиза с GitHub…'),
-    'Could not load the GitHub release.': _('Не удалось получить данные релиза с GitHub.')
+    'Could not load the GitHub release.': _('Не удалось получить данные релиза с GitHub.'),
+    'Checking the OpenWrt system…': _('Проверяю OpenWrt…'),
+    'Selecting a compatible binary and preparing the stock profile…': _('Подбираю бинарник и готовлю стандартный профиль…'),
+    'Installing OpenWrt prerequisites…': _('Проверяю и устанавливаю зависимости OpenWrt…'),
+    'Registering and starting the Zapret2 service…': _('Регистрирую и запускаю службу Zapret2…'),
+    'Existing Zapret2 files were found. Fresh installation was skipped.': _('Найдены файлы Zapret2. Первичная установка недоступна.'),
+    'Stop and disable the legacy Zapret service before installing Zapret2.': _('Перед установкой остановите старый Zapret и отключите его автозапуск.'),
+    'Fresh installation requires OpenWrt with firewall4.': _('Для первичной установки нужен OpenWrt с firewall4.'),
+    'Fresh installation requires OpenWrt with firewall4 and no existing Zapret2 files.': _('Для первичной установки нужен OpenWrt с firewall4 без существующих файлов Zapret2.'),
+    'No compatible Zapret2 binaries could be installed.': _('В релизе не найден совместимый комплект бинарников Zapret2.'),
+    'OpenWrt could not install the kernel dependencies. See the installation log.': _('Не удалось установить зависимости ядра. Подробности в журнале.'),
+    'Installation failed and could not be completely rolled back. See the installation log.': _('Установка завершилась ошибкой, откат выполнен частично. Подробности в журнале.'),
+    'The stock profile did not pass nfqws2 validation.': _('nfqws2 отклонил стандартный профиль.'),
+    'Zapret2 did not hold NFQUEUE and install firewall rules. The fresh installation was rolled back.': _('Служба не удержала NFQUEUE или не добавила правила. Выполнен откат установки.')
 };
 
 function releaseMessage(message) {
@@ -40,6 +53,8 @@ function releaseMessage(message) {
     if (download) return _('Скачиваю архив %s…').format(download[1]);
     const latest = message.match(/^Latest stable release: (v[\d.]+)\.$/);
     if (latest) return _('Последний стабильный релиз — %s.').format(latest[1]);
+    const installed = message.match(/^(v[\d.]+) installed \((linux-[\w-]+)\)\. Zapret2 is running and enabled at boot\.$/);
+    if (installed) return _('Zapret2 %s установлен (%s), запущен и добавлен в автозапуск.').format(installed[1], installed[2]);
     return message;
 }
 
@@ -103,7 +118,17 @@ return view.extend({
             this.panels[id] = E('section', { id: 'z2-panel-' + id, class: 'z2-panel' });
         }
 
+        this.installCard = E('article', { class: 'z2-card z2-install-card', hidden: true }, [
+            heading(_('Первичная установка'), _('LuCI скачает официальный релиз, подберёт бинарники и запустит службу со стандартным профилем.')),
+            E('div', { class: 'z2-actions' }, [button('install', 'primary')]),
+            f('installResult', 'z2-release-result', 'p'),
+            E('details', { class: 'z2-editor-log', hidden: true }, [
+                E('summary', {}, [_('Журнал установки')]), f('installLog', 'z2-entries', 'pre')
+            ])
+        ]);
+        this.fields.installResult.setAttribute('role', 'status');
         this.panels.overview.append(
+            this.installCard,
             E('div', { class: 'z2-stats' }, [
                 card(_('Автозапуск'), f('boot', 'z2-value'), _('При загрузке роутера')),
                 card(_('YouTube WS'), f('ws', 'z2-value'), linkButton(_('Посмотреть профиль'), 'profile')),
@@ -244,6 +269,14 @@ return view.extend({
         if (!data) this.notify(_('Не удалось получить состояние Zapret2.'), 'error');
         else if (this.noticeOffline) this.notify('', '');
         this.noticeOffline = !data;
+        this.installCard.hidden = !data || (installed && !data.install_phase);
+        f.installResult.textContent = releaseMessage(data?.install_result) ||
+            (data?.install_phase === 'busy' ? _('Установка выполняется…') :
+                data && !installed && !data.installable ?
+                    _('Первичная установка доступна на OpenWrt с firewall4 без существующих файлов Zapret2.') : '');
+        f.installResult.dataset.type = data?.install_phase || '';
+        f.installLog.textContent = data?.install_log || '';
+        f.installLog.parentElement.hidden = !data?.install_log;
         this.updateButtons();
         this.editor.tick(data);
         if (data && (this.currentTab === 'profile' || this.currentTab === 'lists')) this.loadDetails();
@@ -263,11 +296,15 @@ return view.extend({
         const available = {
             start: data?.installed && !data.running, stop: data?.running, restart: data?.running,
             enable: data?.installed && !data.enabled, disable: data?.enabled,
-            check_release: true, download: releaseDifferent,
+            check_release: true, download: releaseDifferent, install: data?.installable,
             apply_update: data?.running && upgrade && data.downloaded === data.latest
         };
         for (const [name, button] of Object.entries(this.buttons)) {
             button.disabled = locked || !available[name];
+            if (name === 'install') {
+                button.hidden = !data?.installable || (data.install_phase === 'busy' && !!data.busy);
+                continue;
+            }
             button.hidden = name === 'download' ? !releaseDifferent : name === 'apply_update' ? !upgrade || data?.downloaded !== data?.latest : name === 'enable' ? !!data?.enabled : name === 'disable' ? !data?.enabled : name === 'start' ? !!data?.running : name === 'restart' || name === 'stop' ? !data?.running : false;
         }
     },
@@ -284,6 +321,7 @@ return view.extend({
 
     confirmAction(name) {
         const messages = {
+            install: _('Будет скачан официальный релиз и при необходимости установлены системные зависимости из репозиториев OpenWrt. Zapret2 запустится со стандартным профилем и будет включён в автозапуск.'),
             stop: _('Обработка трафика приостановится до следующего запуска службы.'),
             apply_update: _('Для установки служба кратковременно перезапустится. Если запуск завершится ошибкой, будет восстановлен предыдущий бинарный файл.')
         };
