@@ -1,0 +1,15 @@
+const assert = require('node:assert/strict');
+const src = require('node:fs').readFileSync('htdocs/luci-static/resources/zapret2/editor.js', 'utf8');
+const {gamePlan, gameGroups} = Function('_', src.slice(src.indexOf('const gameGroups'),src.indexOf('function button(')) + 'return {gamePlan, gameGroups}')(x=>x);
+const original = '# manual\ncdn.battleye.com\neasyanticheat.net\nsteamcontent.com';
+const all = new Set(gameGroups.map(g=>g[0]));
+const full = gamePlan(original, all);
+assert.equal(full.text.match(/^easyanticheat.net$/gm).length,1);
+assert.deepEqual(gamePlan(full.text).enabled,all);
+assert.equal(gamePlan(full.text,all).text,full.text);
+assert.equal(gamePlan(full.text,new Set()).text,original);
+assert.equal(gamePlan(full.text,new Set(['guard'])).text,gamePlan(original,new Set(['guard'])).text);
+assert.throws(()=>gamePlan('# luci-z2-game begin guard'));
+assert.throws(()=>gamePlan('# luci-z2-game end guard'));
+assert.equal(gamePlan(full.text.replace('# luci-z2-game end guard','mine.example\n# luci-z2-game end guard'),new Set()).text, original+'\nmine.example');
+console.log('OK', full.added.length);

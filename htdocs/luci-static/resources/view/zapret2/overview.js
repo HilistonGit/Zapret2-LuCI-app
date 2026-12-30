@@ -172,6 +172,10 @@ return view.extend({
 
         this.panels.lists.append(
             E('article', { class: 'z2-card' }, [
+                heading(_('Игровой фильтр'), _('Готовые исключения для античитов, обновлений и игровых платформ.')),
+                f('gameFilters', 'z2-game-actions', 'div')
+            ]),
+            E('article', { class: 'z2-card' }, [
                 heading(_('Домены и IP'), _('Файлы из активного профиля. Выберите список для просмотра и поиска.')),
                 E('div', { class: 'z2-list-layout' }, [
                     f('listNav', 'z2-list-nav', 'div'),
@@ -379,6 +383,7 @@ return view.extend({
         if (!data) {
             const message = this.detailsError ? _('Не удалось прочитать профиль.') : _('Загрузка…');
             f.rules.replaceChildren(empty(message));
+            f.gameFilters.replaceChildren(empty(message));
             f.listNav.replaceChildren(empty(message));
             if (this.detailsError) {
                 f.rules.append(E('button', { type: 'button', class: 'z2-textbutton',
@@ -402,6 +407,15 @@ return view.extend({
             ])
         ) : [empty(_('Нет доступных правил в отдельном файле профиля.'))]));
         const lists = data.lists || [];
+        const targets = lists.filter(l => l.kind === 'hostlist-exclude' && !l.compressed &&
+            /^(list-.+-user[.]txt|zapret-hosts-user.*[.]txt)$/.test(l.name));
+        f.gameFilters.replaceChildren(...targets.map(list => {
+            const b = E('button', { type: 'button', class: 'z2-button z2-primary',
+                click: () => this.editor.gameFilter(list) }, [_('Настроить · ') + list.name]);
+            b.disabled = !this.writable || !!this.data?.busy;
+            return b;
+        }));
+        if (!targets.length) f.gameFilters.append(empty(_('В профиле нет пользовательского списка --hostlist-exclude. Подключите его в нужных правилах стратегии.')));
         if (!lists.some(list => list.path === this.selectedPath)) this.selectedPath = lists[0]?.path;
         f.listNav.replaceChildren(...(lists.length ? lists.map(list =>
             E('button', {

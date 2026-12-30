@@ -34,6 +34,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          node tests/game-filter.cjs
           package="$RUNNER_TEMP/feed/luci-app-zapret2"
           mkdir -p "$package" "$RUNNER_TEMP/sdk-output"
           git archive HEAD Makefile LICENSE htdocs root | tar -x -C "$package"
@@ -143,6 +144,8 @@ jobs:
           Пакеты LuCI универсальные: каждая ветка собрана официальными SDK для x86_64, aarch64_cortex-a72 и mips_24kc. Проверьте сумму пакета по `SHA256SUMS`.
 
           ## Что внутри
+
+          Игровой фильтр в разделе «Списки» с предпросмотром изменений, резервной копией и откатом.
 
           Первичная установка из LuCI на OpenWrt с firewall4.
 

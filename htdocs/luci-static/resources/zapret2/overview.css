@@ -302,3 +302,11 @@
     .z2-graph-lane + .z2-graph-lane { border-left: 0; border-top: 1px solid #335268; }
     .z2-dashboard [data-chain="rule"] { height: min(39vh, 20rem); }
 }
+
+.z2-game-actions {display:flex;flex-wrap:wrap;gap:.6rem;margin:.9rem 0}
+.z2-game-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:.5rem;margin-bottom:1rem}
+.z2-game-grid label {display:flex;align-items:flex-start;gap:.7rem;padding:.8rem;border:1px solid #72879b77;border-radius:.65rem;cursor:pointer}
+.z2-game-grid label:has(:checked) {border-color:#24af98;background:#24af981a}
+.z2-game-grid input {accent-color:#188777;flex-shrink:0}
+.z2-game-grid small {display:block;opacity:.8;margin-top:.25rem;overflow-wrap:anywhere;line-height:1.4}
+.z2-game-preview {max-height:9rem;overflow:auto;white-space:pre-wrap;padding:.6rem}
